@@ -251,6 +251,7 @@ void config_apply_json(const cJSON *j) {
     get_int(j, "update_check", &g_cfg.update_check);
     get_int(j, "update_install", &g_cfg.update_install);
     get_int(j, "esde_media", &g_cfg.esde_media);
+    get_int(j, "backup_installed_saves", &g_cfg.backup_installed_saves);
     get_int(j, "keep_backups", &g_cfg.keep_backups);
     get_int(j, "server_versions", &g_cfg.server_versions);
     if (g_cfg.server_versions < 0) g_cfg.server_versions = 0;
@@ -375,6 +376,7 @@ cJSON *config_to_json(int include_secrets) {
     cJSON_AddBoolToObject(j, "update_check", g_cfg.update_check);
     cJSON_AddBoolToObject(j, "update_install", g_cfg.update_install);
     cJSON_AddBoolToObject(j, "esde_media", g_cfg.esde_media);
+    cJSON_AddBoolToObject(j, "backup_installed_saves", g_cfg.backup_installed_saves);
     cJSON_AddNumberToObject(j, "keep_backups", g_cfg.keep_backups);
     cJSON_AddNumberToObject(j, "server_versions", g_cfg.server_versions);
     cJSON_AddNumberToObject(j, "download_concurrency", g_cfg.download_concurrency);

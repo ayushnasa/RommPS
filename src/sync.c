@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "detect.h"
 #include "duckcard.h"
 #include "presets.h"
 #include "bundle.h"
@@ -56,6 +57,7 @@ typedef struct {
     char duck_card[256];  /* DuckStation's card for it, "Title (USA)_1" (src/duckcard.h) */
     char duck_up[260];    /* the name RomM gets it under: the file it boots, "<stem>_1.mcd" */
     int duck_off;      /* its settings give it no card of its own: DUCK_OFF + 1, DUCK_SHARED + 1 */
+    int backup_only;   /* an installed game not downloaded here: its saves only go up (scan_installed_saves) */
     rom_rules rules;
 } local_rom;
 
@@ -109,6 +111,8 @@ typedef struct {
     cJSON *nx_files;   /* RomM's Switch games by their files' names, listed when first asked (nx_find_file) */
     char nx_for[512];  /* the platforms nx_files lists */
     int nx_failed;     /* RomM didn't answer for all of it */
+    int backup_installed; /* backup_installed_saves, as the sync began */
+    cJSON *romm_names; /* RomM's games of a platform by name key, listed when first asked: {"<platform id>": {"<key>": id}} */
 } scan_ctx;
 
 static pthread_mutex_t g_run_lock = PTHREAD_MUTEX_INITIALIZER; /* one sync at a time */
@@ -787,6 +791,24 @@ static int rom_seen(const scan_ctx *c, const char *path, const profile_map *m) {
     return 0;
 }
 
+/* Adds a game to the scan. -1 when there's no memory for it. */
+static int push_rom(scan_ctx *c, const local_rom *r) {
+    if (c->nroms == c->caproms) {
+        const int want = c->caproms ? c->caproms * 2 : 64;
+        local_rom *grown = realloc(c->roms, sizeof *c->roms * (size_t)want);
+        if (!grown) return -1;
+        c->roms = grown;
+        c->caproms = want;
+    }
+    c->roms[c->nroms++] = *r;
+    if (rom_slot_add(c, c->nroms - 1) != 0) { /* the duplicate check goes the slow way */
+        free(c->rom_slots);
+        c->rom_slots = NULL;
+        c->rom_slots_cap = 0;
+    }
+    return 0;
+}
+
 static void scan_games_in(scan_ctx *c, const profile_map *m, const char *dir) {
     DIR *d = opendir(dir);
     if (!d) return;
@@ -941,22 +963,7 @@ static void scan_games_in(scan_ctx *c, const profile_map *m, const char *dir) {
         }
         profile_rules_for(m, path, &r.rules);
         duck_rules(&r);
-        if (c->nroms == c->caproms) {
-            const int want = c->caproms ? c->caproms * 2 : 64;
-            local_rom *grown = realloc(c->roms, sizeof *c->roms * (size_t)want);
-            if (!grown) {
-                LOGE("no memory for more games in %s: %s is left out of this sync", dir, de->d_name);
-                continue;
-            }
-            c->roms = grown;
-            c->caproms = want;
-        }
-        c->roms[c->nroms++] = r;
-        if (rom_slot_add(c, c->nroms - 1) != 0) { /* the duplicate check goes the slow way */
-            free(c->rom_slots);
-            c->rom_slots = NULL;
-            c->rom_slots_cap = 0;
-        }
+        if (push_rom(c, &r) != 0) LOGE("no memory for more games in %s: %s is left out of this sync", dir, de->d_name);
     }
     closedir(d);
     state_index_free(recs);
@@ -1439,6 +1446,225 @@ static void scan_saves(scan_ctx *c) {
 }
 
 
+/* ---- The saves of installed games not downloaded here (backup_installed_saves) ----
+ * The console's own games installed some other way (a disc, the store,
+ * another installer) keep save data too. With the setting on, each one the
+ * console user has a save folder for syncs as a game of RomM's, found by its
+ * title id: the one recorded in "console_saves", else RomM's game of the same
+ * name on the platform, else a physical game made for it (RomM 5.5,
+ * roms.write). Their saves only go up: nothing of RomM's is put in place for
+ * them (backup_only). */
+#define CONSOLE_SAVES_RETRY_SEC 86400
+
+/* A name as the matching sees it: letters and digits in lower case, other
+ * characters kept, punctuation and the marks ("™", "’") left out. */
+static void name_key(const char *name, char *out, size_t n) {
+    static const char *const marks[] = {"\xE2\x84\xA2", "\xC2\xAE", "\xC2\xA9", "\xE2\x80\x98", "\xE2\x80\x99",
+                                        "\xE2\x80\x9C", "\xE2\x80\x9D", "\xE2\x80\x93", "\xE2\x80\x94"};
+    size_t o = 0;
+    for (const char *p = name; *p && o + 1 < n;) {
+        size_t skip = 0;
+        for (size_t i = 0; i < sizeof marks / sizeof *marks && !skip; i++)
+            if (!strncmp(p, marks[i], strlen(marks[i]))) skip = strlen(marks[i]);
+        if (skip) {
+            p += skip;
+            continue;
+        }
+        const unsigned char ch = (unsigned char)*p++;
+        if (ch >= 0x80 || isalnum(ch)) out[o++] = (char)tolower(ch);
+    }
+    out[o] = 0;
+}
+
+/* The name a physical game is made with: the title without "™", "®" and "©". */
+static void plain_title(const char *name, char *out, size_t n) {
+    size_t o = 0;
+    for (const char *p = name; *p && o + 1 < n;) {
+        if (!strncmp(p, "\xE2\x84\xA2", 3)) p += 3;
+        else if (!strncmp(p, "\xC2\xAE", 2) || !strncmp(p, "\xC2\xA9", 2)) p += 2;
+        else out[o++] = *p++;
+    }
+    out[o] = 0;
+    while (o && out[o - 1] == ' ') out[--o] = 0;
+}
+
+static int index_name(const cJSON *it, const cJSON *page, int first, void *ctx) {
+    (void)page, (void)first;
+    if (!it) return 0;
+    const char *names[] = {jget_str(it, "name", ""), jget_str(it, "fs_name_no_ext", "")};
+    for (size_t i = 0; i < 2; i++) {
+        char key[256];
+        name_key(names[i], key, sizeof key);
+        if (key[0] && !cJSON_GetObjectItemCaseSensitive(ctx, key)) cJSON_AddNumberToObject(ctx, key, jget_num(it, "id", 0));
+    }
+    return 0;
+}
+
+/* RomM's game of this name on the platform: its id, 0 for none, -1 when
+ * RomM didn't answer. The platform's games are listed once a sync, and
+ * again when fresh (after a create said one is there). */
+static int romm_game_named(scan_ctx *c, int platform, const char *name, int fresh) {
+    char pk[16], key[256], path[256];
+    snprintf(pk, sizeof pk, "%d", platform);
+    name_key(name, key, sizeof key);
+    if (!key[0]) return 0;
+    if (!c->romm_names) c->romm_names = cJSON_CreateObject();
+    if (fresh) cJSON_DeleteItemFromObjectCaseSensitive(c->romm_names, pk);
+    cJSON *idx = cJSON_GetObjectItemCaseSensitive(c->romm_names, pk);
+    if (!idx) {
+        long st = 0;
+        idx = cJSON_CreateObject();
+        snprintf(path, sizeof path, "/api/roms?platform_ids=%d&with_total=false&with_char_index=false" ROMS_LEAN, platform);
+        if (romm_list(path, 0, 20000, index_name, idx, &st) < 0) {
+            LOGW("could not list RomM's games of platform %d (HTTP %ld)", platform, st);
+            cJSON_Delete(idx);
+            return -1;
+        }
+        cJSON_AddItemToObject(c->romm_names, pk, idx);
+    }
+    return (int)jget_num(idx, key, 0);
+}
+
+/* A physical game for the title on RomM: its id, 0 when RomM wouldn't make
+ * one, -1 when it didn't answer. */
+static int make_physical_game(scan_ctx *c, int platform, const char *name) {
+    state_lock();
+    const time_t refused = (time_t)jget_num(state_section("server"), "physical_refused_at", 0);
+    state_unlock();
+    if (refused && time(NULL) - refused < CONSOLE_SAVES_RETRY_SEC) return 0; /* said when it was refused */
+    char title[256];
+    plain_title(name, title, sizeof title);
+    cJSON *body = cJSON_CreateObject();
+    cJSON_AddNumberToObject(body, "platform_id", platform);
+    cJSON_AddStringToObject(body, "name", title);
+    long st = 0;
+    cJSON *rom = romm_call("POST", "/api/roms/physical", body, &st);
+    cJSON_Delete(body);
+    int id = (st == 200 || st == 201) ? (int)jget_num(rom, "id", 0) : 0;
+    if (id > 0) {
+        LOGI("made %s a physical game on RomM (rom %d, \"%s\") for its saves", title, id, jget_str(rom, "name", ""));
+    } else if (st == 409) {
+        id = romm_game_named(c, platform, title, 1); /* there already, by a name the list has now */
+        if (id == 0) LOGW("RomM has %s already, but not by that name: its saves wait", title);
+    } else if (st == 401 || st == 403) {
+        /* A pairing from before RommPS asked for roms.write. */
+        LOGW("this pairing can't add games to RomM (it needs the roms.write scope): pair again to back up the saves of "
+             "installed games RomM doesn't have");
+        state_lock();
+        jset_num(state_section("server"), "physical_refused_at", (double)time(NULL));
+        state_unlock();
+    } else if (st == 0 || st >= 500) {
+        id = -1;
+    } else {
+        char d[160];
+        romm_error_detail(rom, d, sizeof d);
+        LOGW("RomM didn't make %s a physical game (HTTP %ld) %s", title, st, d);
+    }
+    cJSON_Delete(rom);
+    return id;
+}
+
+/* Whether a game downloaded here is this title already. */
+static int title_synced_here(const scan_ctx *c, const char *title_id) {
+    for (int i = 0; i < c->nroms; i++) {
+        const local_rom *r = &c->roms[i];
+        char id[GAME_ID_MAX];
+        if (r->map->console_games && rom_game_id(r, id, sizeof id) == 0 && !strcasecmp(id, title_id)) return 1;
+    }
+    return 0;
+}
+
+/* The RomM game for an installed title: recorded, else found or made.
+ * 0 when there's none yet (asked again after a day). */
+static int console_save_game(scan_ctx *c, const profile_map *m, const char *title_id, const char *app) {
+    const time_t now = time(NULL);
+    state_lock();
+    cJSON *e = state_entry("console_saves", title_id);
+    int id = e ? (int)jget_num(e, "rom_id", 0) : 0;
+    const time_t miss_at = e ? (time_t)jget_num(e, "miss_at", 0) : 0, seen_at = e ? (time_t)jget_num(e, "seen_at", 0) : 0;
+    state_unlock();
+    if (id > 0 && now - seen_at >= CONSOLE_SAVES_RETRY_SEC) {
+        /* Still RomM's? Once a day: one deleted there is found again. */
+        char api[64];
+        long st = 0;
+        snprintf(api, sizeof api, "/api/roms/%d", id);
+        cJSON *rom = romm_call("GET", api, NULL, &st);
+        const int gone = st == 404 && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(rom, "detail")); /* RomM's own 404 */
+        cJSON_Delete(rom);
+        state_lock();
+        e = state_entry_ensure("console_saves", title_id);
+        if (gone) jset_num(e, "rom_id", 0);
+        else if (st == 200) jset_num(e, "seen_at", (double)now);
+        state_unlock();
+        if (gone) {
+            LOGI("%s: RomM's rom %d is gone, its saves go to the game found for it now", title_id, id);
+            id = 0;
+        }
+    }
+    if (id > 0 || (miss_at && now - miss_at < CONSOLE_SAVES_RETRY_SEC)) return id;
+    int ids[4];
+    char name[256];
+    if (platform_ids_for_map(c, m, ids, 4) == 0) return 0;
+    if (gameid_ps_app_name(app, name, sizeof name) != 0) {
+        LOGW("%s: no title in its param.json or param.sfo, so it has no RomM game: its saves aren't backed up", title_id);
+    } else {
+        for (int i = 0; i < (int)(sizeof ids / sizeof *ids) && ids[i] && id == 0; i++) {
+            id = romm_game_named(c, ids[i], name, 0);
+            if (id > 0) LOGI("%s (%s) is RomM's rom %d: its saves are backed up there", title_id, name, id);
+        }
+        if (id == 0) id = make_physical_game(c, ids[0], name);
+        if (id < 0) return 0; /* RomM didn't answer: asked again next sync */
+    }
+    state_lock();
+    e = state_entry_ensure("console_saves", title_id);
+    jset_num(e, "rom_id", id);
+    jset_str(e, "name", name);
+    jset_num(e, "seen_at", (double)now);
+    if (id > 0) cJSON_DeleteItemFromObjectCaseSensitive(e, "miss_at");
+    else jset_num(e, "miss_at", (double)now);
+    state_save();
+    state_unlock();
+    return id;
+}
+
+/* The save folders of the console user ({ps_home}/savedata_prospero, /savedata):
+ * each of an installed title, not downloaded here, joins the scan. */
+static void scan_installed_saves(scan_ctx *c) {
+    for (int i = 0; i < c->nmaps; i++) {
+        const profile_map *m = &c->maps[i];
+        if (!m->console_games || !m->sync_saves || !bundle_supported(m->save_layout)) continue;
+        char root[PATH_MAX_LEN];
+        str_copy(root, sizeof root, m->bundle_dirs);
+        char *at = strstr(root, "/{game_id}"), *comma = strchr(root, ',');
+        if (!at || (comma && comma < at)) continue; /* one folder per title, by its id */
+        *at = 0;
+        DIR *d = opendir(root);
+        struct dirent *de;
+        while (d && (de = readdir(d))) {
+            const char *t = de->d_name;
+            char sub[PATH_MAX_LEN], app[PATH_MAX_LEN];
+            int ok = strlen(t) == 9;
+            for (int k = 0; k < 9 && ok; k++) ok = k < 4 ? isupper((unsigned char)t[k]) : isdigit((unsigned char)t[k]);
+            path_join(sub, sizeof sub, root, t);
+            if (!ok || !dir_exists(sub) || detect_app_dir(t, app, sizeof app) != 0 || title_synced_here(c, t)) continue;
+            const int rom_id = console_save_game(c, m, t, app);
+            if (rom_id <= 0) continue;
+            local_rom r;
+            memset(&r, 0, sizeof r);
+            str_copy(r.path, sizeof r.path, app);
+            r.map = m;
+            r.rom_id = rom_id;
+            r.backup_only = 1;
+            str_copy(r.game_id, sizeof r.game_id, t);
+            add_stem(&r, t);
+            profile_rules_for(m, app, &r.rules);
+            if (push_rom(c, &r) != 0) LOGE("no memory for more games: %s's saves are left out of this sync", t);
+        }
+        if (d) closedir(d);
+    }
+}
+
+
 static void nx_settle(const profile_map *maps, int n);
 
 /* How often the server's records were forgotten (a new pairing), and the
@@ -1457,6 +1683,7 @@ static int scan_prepare(scan_ctx *c) {
     c->keep_backups = g_cfg.keep_backups;
     c->server_versions = g_cfg.server_versions;
     c->policy = g_cfg.conflicts;
+    c->backup_installed = g_cfg.backup_installed_saves;
     config_unlock();
     nx_settle(c->maps, c->nmaps);
 
@@ -1475,6 +1702,7 @@ static int scan_prepare(scan_ctx *c) {
      * was under way when a pairing forgot them hasn't matched everything. */
     const int forgot = __atomic_load_n(&g_forgot, __ATOMIC_RELAXED);
     for (int i = 0; i < c->nmaps; i++) scan_rom_dir(c, &c->maps[i]);
+    if (c->backup_installed) scan_installed_saves(c);
     __atomic_store_n(&g_matched, forgot, __ATOMIC_RELAXED);
     return 0;
 }
@@ -1487,6 +1715,7 @@ static void scan_free(scan_ctx *c) {
     cJSON_Delete(c->romm_saves);
     cJSON_Delete(c->romm_has);
     cJSON_Delete(c->nx_files);
+    cJSON_Delete(c->romm_names);
     profiles_free(c->maps);
     free(c->roms);
     free(c->rom_slots);
@@ -2357,6 +2586,10 @@ static void saturn_first_disc(const char *path, char *out, size_t n) {
 /* The game's id: from the disc image, RomM (title_id, 5.3+), or its PSP saves. */
 static int rom_game_id(const local_rom *r, char *out, size_t n) {
     out[0] = 0;
+    if (r->backup_only) { /* its save folder's name */
+        str_copy(out, n, r->game_id);
+        return 0;
+    }
     char name[256] = "";
     state_lock();
     cJSON *e = state_entry("roms", r->path);
@@ -3034,6 +3267,16 @@ static void say_unreadable(const local_rom *r) {
 /* A newer save that can't go onto an emulator while it's open: said once a
  * game and emulator (again after 15 minutes), so nobody plays on the old one
  * without knowing. */
+/* A backup-only game (scan_installed_saves) RomM has a save for that isn't
+ * the console's: it stays on RomM. Said once a run per game. */
+static void say_backup_only(const local_rom *r) {
+    static int told[64], ntold;
+    for (int i = 0; i < ntold; i++)
+        if (told[i] == r->rom_id) return;
+    if (ntold < (int)(sizeof told / sizeof *told)) told[ntold++] = r->rom_id;
+    LOGI("%s: RomM's save stays on RomM: an installed game's saves are only backed up from here", r->game_id);
+}
+
 static void say_save_waits(const local_rom *r) {
     static struct { int rom_id; char profile[64]; time_t at; } told[32];
     static int next;
@@ -3191,6 +3434,10 @@ static int do_download_bundle(const scan_ctx *c, int save_id, const local_rom *r
                               const char *server_hash, int record) {
     char id[GAME_ID_MAX], api[256], zip[PATH_MAX_LEN], tmpdir[PATH_MAX_LEN];
     bundle b;
+    if (r->backup_only) { /* never written to here */
+        say_backup_only(r);
+        return -3;
+    }
     if (xbox_image(r) && !emulator_closed(r->map)) {
         /* xemu would go on writing to the disk it has open, and lose this one. */
         say_save_waits(r);
@@ -4040,7 +4287,8 @@ static int restore_missing_bundles(scan_ctx *c, int only_rom) {
     int n = 0;
     for (int i = 0; i < c->nroms; i++) {
         const local_rom *r = &c->roms[i];
-        if (!r->rules.sync_saves || !bundle_supported(r->map->save_layout) || (only_rom && r->rom_id != only_rom)) continue;
+        if (!r->rules.sync_saves || r->backup_only || !bundle_supported(r->map->save_layout) || (only_rom && r->rom_id != only_rom))
+            continue;
         char id[GAME_ID_MAX], here[33] = "";
         bundle b = {0};
         if (rom_game_id(r, id, sizeof id) != 0 || bundle_for_rom(r, id, &b) != 0) continue;
@@ -4092,7 +4340,7 @@ static int share_bundle_saves(scan_ctx *c, int only_rom) {
     int n = 0;
     for (int i = 0; i < c->nroms; i++) {
         const local_rom *a = &c->roms[i];
-        if (!a->rules.sync_saves || a->map->own_slot || !bundle_supported(a->map->save_layout) ||
+        if (!a->rules.sync_saves || a->backup_only || a->map->own_slot || !bundle_supported(a->map->save_layout) ||
             !strcmp(a->map->save_layout, "gci") || (only_rom && a->rom_id != only_rom))
             continue;
         int first = 1;
@@ -4715,8 +4963,12 @@ static void forget_server_records(int keep_roms) {
         cJSON *sec = state_section(sections[i]);
         while (sec->child) cJSON_Delete(cJSON_DetachItemViaPointer(sec, sec->child));
     }
+    /* The installed games' RomM games are the same ones while the RomM is. */
+    cJSON *cs = keep_roms ? NULL : state_section("console_saves");
+    while (cs && cs->child) cJSON_Delete(cJSON_DetachItemViaPointer(cs, cs->child));
     cJSON_DeleteItemFromObjectCaseSensitive(state_section("server"), "upload_limit");
     cJSON_DeleteItemFromObjectCaseSensitive(state_section("server"), "upload_limit_at");
+    cJSON_DeleteItemFromObjectCaseSensitive(state_section("server"), "physical_refused_at");
     __atomic_add_fetch(&g_forgot, 1, __ATOMIC_RELAXED);
 }
 
@@ -5095,6 +5347,11 @@ static void run_sync(const char *reason, int only_rom, sync_result *res) {
             const local_rom *r = f ? f->rom : rom_for_slot(&c, rom_id, slot, jget_str(op, "emulator", NULL));
             if (!r) {
                 res->skipped++; /* game isn't on this console */
+                continue;
+            }
+            if (r->backup_only) {
+                say_backup_only(r);
+                res->skipped++;
                 continue;
             }
             if (xbox_image(r) && !emulator_closed(r->map)) {
@@ -5663,6 +5920,8 @@ int sync_resolve_conflict(const char *path, const char *keep, char *err, int en)
         rc = do_upload(&c, f, 0, 1, &st);
         if (rc && st == 413) snprintf(err, (size_t)en, "the save is too big for RomM");
         else if (rc) snprintf(err, (size_t)en, "upload failed (HTTP %ld)", st);
+    } else if (f->rom && f->rom->backup_only) {
+        snprintf(err, (size_t)en, "an installed game's saves are only backed up: RomM's isn't put on this %s", plat_here());
     } else if (f->is_bundle) {
         rc = do_download_bundle(&c, (int)jget_num(e, "save_id", 0), f->rom, f->slot, 0, jget_str(e, "server_hash", ""), 1);
         if (rc == 1) rc = 0; /* RomM's was these files already */
@@ -5977,6 +6236,10 @@ int sync_restore(const char *kind, int id, char *err, int en) {
     }
     if (!r) {
         if (!why_no_sync(&c, rom_id, is_state, err, en)) snprintf(err, (size_t)en, "the game isn't on this %s", plat_here());
+        goto done;
+    }
+    if (r->backup_only) {
+        snprintf(err, (size_t)en, "an installed game's saves are only backed up: RomM's isn't put on this %s", plat_here());
         goto done;
     }
     char dest[PATH_MAX_LEN], dir[PATH_MAX_LEN], name[256];

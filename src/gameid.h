@@ -81,6 +81,10 @@ int gameid_ps4(const char *path, char *out, size_t n);
  * folder named after the image in one of mounts (comma separated), with the
  * game's sce_sys in it. -1 while it isn't mounted. */
 int gameid_ps_image(const char *path, const char *mounts, char *out, size_t n);
+/* An installed PS4 or PS5 app's title, as the home screen shows it: from
+ * <apps>meta/<id> (the console's copy of its param.json or param.sfo, beside
+ * <apps>/<id>), else the app's own sce_sys. -1 when neither says. */
+int gameid_ps_app_name(const char *app_dir, char *out, size_t n);
 
 /* A ScummVM game's target, what it names its saves after ("monkey2" for
  * monkey2.000): the first line of ES-DE's .scummvm file (the file itself, or

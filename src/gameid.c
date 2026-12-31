@@ -1093,6 +1093,49 @@ int gameid_ps4(const char *path, char *out, size_t n) {
     return ps_name_title(path_basename(path), out, n);
 }
 
+/* A PS5 param.json's title: localizedParameters' default language's
+ * titleName, else en-US's, else any language's. */
+static int ps_json_name(const char *file, char *out, size_t n) {
+    char *txt = read_file(file, NULL);
+    cJSON *j = txt ? cJSON_Parse(txt) : NULL;
+    free(txt);
+    const cJSON *loc = cJSON_GetObjectItemCaseSensitive(j, "localizedParameters"), *l;
+    const cJSON *def = cJSON_GetObjectItemCaseSensitive(loc, "defaultLanguage");
+    const char *langs[] = {cJSON_IsString(def) ? def->valuestring : "", "en-US"};
+    const cJSON *name = NULL;
+    for (size_t i = 0; i < 2 && !cJSON_IsString(name); i++)
+        name = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(loc, langs[i]), "titleName");
+    cJSON_ArrayForEach(l, loc) if (!cJSON_IsString(name)) name = cJSON_GetObjectItemCaseSensitive(l, "titleName");
+    const int ok = cJSON_IsString(name) && name->valuestring[0];
+    if (ok) str_copy(out, n, name->valuestring);
+    cJSON_Delete(j);
+    return ok ? 0 : -1;
+}
+
+int gameid_ps_app_name(const char *app_dir, char *out, size_t n) {
+    char meta[PATH_MAX_LEN], file[PATH_MAX_LEN + 32];
+    const char *base = path_basename(app_dir);
+    const size_t at = (size_t)(base - app_dir);
+    meta[0] = 0;
+    /* <somewhere>/app/<id> has its metadata in <somewhere>/appmeta/<id>. */
+    if (at >= 5 && at + 8 + strlen(base) < sizeof meta && !strncmp(app_dir + at - 5, "/app/", 5))
+        snprintf(meta, sizeof meta, "%.*smeta/%s", (int)(at - 1), app_dir, base);
+    const char *dirs[] = {meta, app_dir};
+    for (size_t i = 0; i < 2; i++) {
+        if (!dirs[i][0]) continue;
+        snprintf(file, sizeof file, "%s/param.json", dirs[i]);
+        if (ps_json_name(file, out, n) == 0) return 0;
+        snprintf(file, sizeof file, "%s/sce_sys/param.json", dirs[i]);
+        if (ps_json_name(file, out, n) == 0) return 0;
+        snprintf(file, sizeof file, "%s/param.sfo", dirs[i]);
+        if (sfo_file_get(file, "TITLE", out, n) == 0 && out[0]) return 0;
+        snprintf(file, sizeof file, "%s/sce_sys/param.sfo", dirs[i]);
+        if (sfo_file_get(file, "TITLE", out, n) == 0 && out[0]) return 0;
+    }
+    out[0] = 0;
+    return -1;
+}
+
 int gameid_ps_image(const char *path, const char *mounts, char *out, size_t n) {
     char list[512], stem[256], *save = NULL;
     if (n < 10 || dir_exists(path)) return -1;

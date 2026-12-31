@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# The saves of the console's own games installed some other way than through
+# RommPS (a disc, the store, another installer): "backup_installed_saves",
+# against tests/mock_romm.py, with the console's folders stood up under a
+# temp folder:
+#   - off by default: nothing changes
+#   - on, each installed title the console user has a save folder for gets a
+#     RomM game: RomM's own of that name (a physical one made by hand, the
+#     "™" left out), else a physical game made for it, once
+#   - a title that isn't installed, has no name, or was downloaded here
+#     (already synced) gets none
+#   - its save data goes up as the console keeps it, never while it's open
+#   - nothing of RomM's ever comes down for it: not a newer save, not a
+#     conflict resolved as "keep RomM's", not a restore
+#   - a pairing from before RommPS asked for roms.write and roms.user.write:
+#     said once, the rest syncs, and a sync's end still reaches RomM without
+#     the play time
+#   make host && tests/installed_saves_e2e.sh
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+T="$(mktemp -d)"
+MOCK_PORT=8899 WEB_PORT=8786
+API="http://127.0.0.1:${WEB_PORT}" MOCK="http://127.0.0.1:${MOCK_PORT}"
+trap 'kill $(jobs -p) 2>/dev/null || true; [[ -n "${KEEP_T:-}" ]] || rm -rf "$T"' EXIT
+
+fail() { echo "FAIL: $*"; echo "--- daemon log"; tail -60 "$T/daemon.log"; exit 1; }
+post() { curl -sf -X POST "$API$1" -d "${2:-{\}}"; }
+count() { curl -sf "$API/api/status" | python3 -c "import json,sys; s=json.load(sys.stdin)['sync']; print(s['sync_count'] if not s['running'] else -1)"; }
+wait_sync() { for _ in $(seq 1 60); do [[ "$(count)" -ge "$1" ]] && return 0; sleep 0.5; done; fail "sync #$1 did not finish"; }
+syncnow() { local n; n=$(count); post /api/sync >/dev/null; wait_sync $((n + 1)); }
+admin() { curl -sf -X POST "$MOCK/_admin/$1" -d "$2" >/dev/null; }
+dump() { curl -sf "$MOCK/_admin/dump" | python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
+rom_named() { curl -sf "$MOCK/api/roms?platform_ids=$1&search_term=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$2")" \
+  -H "Authorization: Bearer rmm_$(printf 'a%.0s' $(seq 1 64))" | python3 -c "import json,sys; i=json.load(sys.stdin)['items']; print(i[0]['id'] if i else 0)"; }
+units() { # RomM's saves of a game: name, emulator, slot and what's in each zip, oldest first
+  curl -sf "$MOCK/_admin/dump" | python3 -c "
+import json,sys,io,zipfile,urllib.request
+out=[]
+for s in sorted(json.load(sys.stdin)['saves'], key=lambda s: s['id']):
+    if s['rom_id'] != $1: continue
+    z=zipfile.ZipFile(io.BytesIO(urllib.request.urlopen('$MOCK/_admin/save_content?id=%d' % s['id']).read()))
+    out.append('%s %s %s %s' % (s['file_name'].split(' [')[0], s['emulator'], s['slot'], ','.join('%s=%s' % (n, z.read(n).decode()) for n in sorted(z.namelist()))))
+print('\n'.join(out))"; }
+zip_b64() { python3 - "$@" <<'PY'
+import base64, io, sys, zipfile
+b = io.BytesIO()
+with zipfile.ZipFile(b, "w") as z:
+    for a in sys.argv[1:]:
+        n, v = a.split("=", 1)
+        z.writestr(n, v)
+print(base64.b64encode(b.getvalue()).decode())
+PY
+}
+theirs() { admin save "{\"rom_id\":$1,\"slot\":\"autosave-ps5-console\",\"file_name\":\"$2.zip\",\"emulator\":\"ps5-console\",\"content_b64\":\"$3\"}"; }
+# An installed app: <apps>/<id>, its title in <apps>meta/<id> as the console keeps it.
+app() {
+  mkdir -p "$T/apps/$1" "$T/appsmeta/$1"
+  if [[ "$1" == CUSA* ]]; then python3 "$ROOT/tests/make_disc.py" sfo "$T/appsmeta/$1/param.sfo" "TITLE_ID=$1" "TITLE=$2"
+  elif [[ -n "$2" ]]; then printf '{"localizedParameters":{"defaultLanguage":"en-US","en-US":{"titleName":"%s"}}}' "$2" > "$T/appsmeta/$1/param.json"; fi
+}
+
+ME="$T/home/10000000"
+mkdir -p "$T/data" "$T/homebrew" "$T/mnt" "$ME/savedata" "$ME/savedata_prospero" "$T/games/PS5/Astro/sce_sys"
+echo '{"titleId": "PPSA01325"}' > "$T/games/PS5/Astro/sce_sys/param.json"
+python3 - "$ROOT/platform/ps5/emulators.json" "$T" "$WEB_PORT" <<'PY'
+import json, sys
+src, root, port = sys.argv[1:4]
+e = [e for e in json.load(open(src))["emulators"] if e["id"] == "ps-games"][0]
+p = e["profile"]
+p.update(root=root, ps_users=root + "/home", image_mounts=root + "/mnt", manual_list=root + "/shadowmount/manual.lst")
+json.dump([dict(e, detect=[root + "/home"])], open(root + "/catalog.json", "w"))
+json.dump({"web_port": int(port), "sync_interval_min": 0, "exit_delay_sec": 1, "profiles_custom": True,
+           "profiles": [dict(p, id="ps-games", name="PS4 and PS5 games", enabled=True)]}, open(root + "/data/config.json", "w"))
+PY
+python3 "$ROOT/tests/mock_romm.py" $MOCK_PORT 2>"$T/mock.log" &
+for _ in $(seq 1 40); do curl -sf "$MOCK/api/heartbeat" >/dev/null && break; sleep 0.25; done
+ROMM_SYNC_DATA="$T/data" ROMM_SYNC_HOMEBREW="$T/homebrew" ROMM_SYNC_APP_DIRS="$T/apps" ROMM_SYNC_FS_ROOTS="$T" \
+  ROMM_SYNC_CATALOG="$T/catalog.json" "$ROOT/build/host/romm-sync" >"$T/daemon.log" 2>&1 &
+for _ in $(seq 1 40); do curl -sf "$API/api/status" >/dev/null && break; sleep 0.25; done
+sleep 2   # let the (unpaired, skipped) startup sync pass
+
+admin platform '{"id":73,"slug":"ps4","name":"PlayStation 4"}'
+admin platform '{"id":74,"slug":"ps5","name":"PlayStation 5"}'
+admin rom '{"id":740,"platform_id":74,"name":"Astro","fs_name":"Astro"}'
+# Made by hand in RomM as a physical game, by its IGDB name.
+admin rom '{"id":750,"platform_id":74,"name":"007 First Light","fs_name":"007 First Light","is_physical":true}'
+admin rom '{"id":751,"platform_id":73,"name":"007 First Light","fs_name":"007 First Light PS4"}'
+
+app PPSA01325 "ASTRO BOT"                 # downloaded here: synced as RommPS's own game
+app PPSA11386 "007 First Light™"          # RomM has it, by hand
+app PPSA22222 "New Game"                  # RomM has nothing of it
+app CUSA33333 "Old Game"                  # a PS4 game
+app PPSA55555 ""                          # no title to go by
+for t in PPSA01325 PPSA11386 PPSA22222 PPSA55555 PPSA44444; do mkdir -p "$ME/savedata_prospero/$t"; printf '%s-1' "$t" > "$ME/savedata_prospero/$t/sdimg_sce_sdmemory"; done
+mkdir -p "$ME/savedata/CUSA33333"; printf 'old-1' > "$ME/savedata/CUSA33333/sdimg_SAVEDATA00"
+mkdir -p "$ME/savedata_prospero/not-a-title"   # PPSA44444 above: a save, but the game isn't installed
+
+post /api/pair/start "{\"server_url\":\"$MOCK\"}" >/dev/null
+for _ in $(seq 1 20); do [[ "$(curl -sf "$API/api/status" | python3 -c "import json,sys; print(json.load(sys.stdin)['paired'])")" == True ]] && break; sleep 0.5; done
+post /api/setup/finish '{"conflict_policy":"ask"}' >/dev/null
+wait_sync 1
+
+echo "1. off by default: only the games downloaded here sync"
+[[ "$(curl -sf "$API/api/config" | python3 -c "import json,sys; print(json.load(sys.stdin)['backup_installed_saves'])")" == False ]] \
+  || fail "backup_installed_saves must be off by default"
+syncnow
+[[ "$(units 740)" == "PPSA01325 ps5-console autosave-ps5-console PPSA01325/sdimg_sce_sdmemory=PPSA01325-1" ]] || fail "the downloaded game's save: $(units 740)"
+[[ -z "$(units 750)" && "$(dump 'd["physical_made"]')" == "[]" ]] || fail "with the setting off, nothing else may go up: $(units 750) $(dump 'd["physical_made"]')"
+
+echo "2. on: each installed title gets its RomM game, found by name or made; its save goes up"
+post /api/config '{"backup_installed_saves":true}' >/dev/null
+syncnow
+[[ "$(units 750)" == "PPSA11386 ps5-console autosave-ps5-console PPSA11386/sdimg_sce_sdmemory=PPSA11386-1" ]] \
+  || fail "RomM's game of that name (™ left out) must take the save, not a new one: $(units 750)"
+[[ "$(dump 'sorted(d["physical_made"])')" == "['New Game', 'Old Game']" ]] || fail "physical games made: $(dump 'd["physical_made"]')"
+NEW=$(rom_named 74 "New Game"); OLD=$(rom_named 73 "Old Game")
+[[ "$NEW" -gt 0 && "$OLD" -gt 0 ]] || fail "the physical games aren't on their platforms: $NEW $OLD"
+[[ "$(units "$NEW")" == "PPSA22222 ps5-console autosave-ps5-console PPSA22222/sdimg_sce_sdmemory=PPSA22222-1" ]] || fail "New Game's save: $(units "$NEW")"
+[[ "$(units "$OLD")" == "CUSA33333 ps5-console autosave-ps5-console CUSA33333/sdimg_SAVEDATA00=old-1" ]] || fail "a PS4 game's save: $(units "$OLD")"
+[[ "$(units 740 | wc -l)" == 1 ]] || fail "the downloaded game must not sync twice: $(units 740)"
+[[ "$(dump '[s["rom_id"] for s in d["saves"] if "PPSA44444" in s["file_name"] or "PPSA55555" in s["file_name"]]')" == "[]" ]] \
+  || fail "a game that isn't installed, or has no title, has no RomM game to back up to"
+grep -q "PPSA55555: no title in its param.json or param.sfo" "$T/daemon.log" || fail "no word on the title with no name"
+
+echo "3. the next sync makes nothing again, and sends nothing unchanged"
+syncnow
+[[ "$(dump 'len(d["physical_made"])')" == 2 && "$(units 750 | wc -l)" == 1 && "$(units "$NEW" | wc -l)" == 1 ]] \
+  || fail "a second sync made or sent something again: $(dump 'd["physical_made"]') / $(units 750)"
+
+echo "4. nothing goes up while the game is open; it does once it's closed"
+echo PPSA11386 > "$T/data/alive"
+sleep 1.1; printf 'PPSA11386-2' > "$ME/savedata_prospero/PPSA11386/sdimg_sce_sdmemory"
+syncnow
+[[ "$(units 750 | wc -l)" == 1 ]] || fail "save data went up while its game was open: $(units 750)"
+rm "$T/data/alive"
+syncnow
+[[ "$(units 750 | tail -1)" == *"=PPSA11386-2" ]] || fail "save data didn't go up once the game closed: $(units 750)"
+
+echo "5. RomM's newer save never comes down onto an installed game, nor by a conflict or a restore"
+sleep 1.1
+theirs 750 PPSA11386 "$(zip_b64 PPSA11386/sdimg_sce_sdmemory=from-romm)"
+syncnow
+[[ "$(cat "$ME/savedata_prospero/PPSA11386/sdimg_sce_sdmemory")" == PPSA11386-2 ]] || fail "RomM's save was put on an installed game"
+grep -q "PPSA11386: RomM's save stays on RomM" "$T/daemon.log" || fail "no word that RomM's save stays there"
+[[ "$(grep 'sync done' "$T/daemon.log" | tail -1)" == *" 0 failed"* ]] || fail "a save left on RomM counted as a failure"
+rm -rf "$ME/savedata_prospero/PPSA22222"/*   # emptied: RomM's copy would be "missing here"
+syncnow
+[[ -z "$(ls -A "$ME/savedata_prospero/PPSA22222")" ]] || fail "a missing save was restored onto an installed game"
+sleep 1.1; printf 'PPSA11386-3' > "$ME/savedata_prospero/PPSA11386/sdimg_sce_sdmemory"
+syncnow   # both sides moved: a conflict, asked about
+path=$(curl -sf "$API/api/status" | python3 -c "import json,sys; print(next((x['path'] for x in json.load(sys.stdin)['sync']['conflicts'] if 'PPSA11386' in x['path']), ''))")
+[[ -n "$path" ]] || fail "both sides changed: the conflict must be shown"
+r=$(curl -s -X POST "$API/api/conflicts/resolve" -d "{\"path\":\"$path\",\"keep\":\"server\"}")
+[[ "$r" == *"only backed up"* ]] || fail "keeping RomM's save must be refused for an installed game: $r"
+[[ "$(cat "$ME/savedata_prospero/PPSA11386/sdimg_sce_sdmemory")" == PPSA11386-3 ]] || fail "a conflict put RomM's save on an installed game"
+sid=$(dump '[s["id"] for s in d["saves"] if s["rom_id"] == 750][-1]')
+r=$(curl -s -X POST "$API/api/restore" -d "{\"kind\":\"save\",\"id\":$sid}")
+[[ "$r" == *"only backed up"* ]] || fail "a restore onto an installed game must be refused: $r"
+[[ "$(cat "$ME/savedata_prospero/PPSA11386/sdimg_sce_sdmemory")" == PPSA11386-3 ]] || fail "a restore put RomM's save on an installed game"
+
+echo "6. a pairing without roms.write and roms.user.write: said once, the rest syncs, the sync still ends"
+admin scopes '{"deny":["roms.write","roms.user.write"]}'
+app PPSA66666 "Another Game"
+mkdir -p "$ME/savedata_prospero/PPSA66666"; printf 'another-1' > "$ME/savedata_prospero/PPSA66666/sdimg_sce_sdmemory"
+sleep 1.1; printf 'PPSA22222-2' > "$ME/savedata_prospero/PPSA22222/sdimg_sce_sdmemory"
+echo PPSA22222 > "$T/data/foreground"   # played over a minute: play time goes with the sync's end
+sleep 62
+rm "$T/data/foreground"
+for _ in $(seq 1 40); do grep -q "game PPSA22222 closed" "$T/daemon.log" && break; sleep 0.5; done
+syncnow
+[[ "$(dump 'len(d["physical_made"])')" == 2 ]] || fail "a game was made without roms.write"
+[[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 ]] || fail "the missing scope must be said once: $(grep -c "needs the roms.write scope" "$T/daemon.log")"
+[[ "$(units "$NEW" | tail -1)" == *"=PPSA22222-2" ]] || fail "the other games must still sync: $(units "$NEW")"
+grep -q "needs the roms.user.write scope" "$T/daemon.log" || fail "no word on the play time RomM refused"
+[[ "$(dump 'sum(1 for s in d["sessions"].values() if s.get("refused") and "complete" in s and "play_sessions" not in s["complete"])')" -ge 1 ]] \
+  || fail "the session must still complete without its play time: $(dump 'd["sessions"]')"
+syncnow
+[[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 && "$(dump 'len(d["physical_made"])')" == 2 ]] \
+  || fail "a refused create is asked again only after a day"
+grep -q "session complete returned HTTP 403" "$T/daemon.log" && fail "a session was left open"
+
+echo "OK"

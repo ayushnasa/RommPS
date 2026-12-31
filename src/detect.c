@@ -447,16 +447,19 @@ static cJSON *mednafen_candidate(const char *root) {
 
 /* Installed apps live in /user/app/<title id>, or the same on extended storage.
  * ROMM_SYNC_APP_DIRS (comma separated) replaces the list, for tests. */
-static int app_installed(const char *title_id) {
+static int app_dir(const char *title_id, char *out, size_t n) {
     const char *env = getenv("ROMM_SYNC_APP_DIRS");
     char dirs[PATH_MAX_LEN], p[PATH_MAX_LEN], *save = NULL;
     str_copy(dirs, sizeof dirs, env && *env ? env : "/user/app,/mnt/ext0/user/app,/mnt/ext1/user/app");
     for (char *d = strtok_r(dirs, ",", &save); d; d = strtok_r(NULL, ",", &save)) {
         path_join(p, sizeof p, d, title_id);
-        if (dir_exists(p)) return 1;
+        if (!dir_exists(p)) continue;
+        if (out) str_copy(out, n, p);
+        return 1;
     }
     return 0;
 }
+static int app_installed(const char *title_id) { return app_dir(title_id, NULL, 0); }
 
 int64_t detect_app_package(const char *title_id, time_t *mtime) {
     const char *env = getenv("ROMM_SYNC_APP_DIRS");
@@ -474,6 +477,10 @@ int64_t detect_app_package(const char *title_id, time_t *mtime) {
 }
 
 int detect_app_installed(const char *title_id) { return title_id && title_id[0] && app_installed(title_id); }
+
+int detect_app_dir(const char *title_id, char *out, size_t n) {
+    return title_id && title_id[0] && strchr(title_id, '/') == NULL && app_dir(title_id, out, n) ? 0 : -1;
+}
 
 /* The folder itself or anything in it. */
 static int within(const char *path, const char *folder) {

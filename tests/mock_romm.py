@@ -116,6 +116,7 @@ DB = {
     "max_upload": 0,  # bytes a save or state upload may be, 0 for no limit (RomM's is 512 MB)
     "refused_uploads": 0,  # uploads turned away for it
     "denied_scopes": [],  # what the token may not do: a pairing from before RommPS asked for it
+    "physical_made": [],  # names of the physical games made through the API
     "next_id": 100,
 }
 TOKEN = os.environ.get("MOCK_TOKEN", "rmm_" + "a" * 64)  # another token: another server
@@ -549,7 +550,7 @@ class H(BaseHTTPRequestHandler):
                                         "states": [save_public(s) for s in DB["states"].values()],
                                         "sessions": DB["sessions"],
                                         "asset_hits": DB["asset_hits"], "device_name": DB["device_name"], "pairings": len(DB["pending"]),
-                                        "refused_uploads": DB["refused_uploads"],
+                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"],
                                         "collection_fails": DB["collection_fails"],
                                         "cards": [{"name": c["name"], "emulator": c["emulator"], "versions": len(c["versions"]),
                                                    "latest": card_latest(c), "latest_md5": card_latest_md5(c)}
@@ -644,6 +645,19 @@ class H(BaseHTTPRequestHandler):
                             page["rom_id_index"].remove(i)
                             page["total"] -= 1
                 return self.reply(200, page)
+            if p == "/api/roms/physical" and method == "POST":  # RomM 5.5: a game with no file, matched by its name
+                if "roms.write" in DB["denied_scopes"]:
+                    return self.reply(403, {"detail": "Forbidden"})
+                b = self.json_body()
+                name = (b.get("name") or "").strip()
+                if not any(x["id"] == b.get("platform_id") for x in DB["platforms"]):
+                    return self.reply(404, {"detail": "Platform with id %s not found" % b.get("platform_id")})
+                if any(r["platform_id"] == b["platform_id"] and r["fs_name"] == name for r in DB["roms"].values()):
+                    return self.reply(409, {"detail": "%r has already been added to this platform" % name})
+                r = {"id": next_id(), "platform_id": b["platform_id"], "name": name, "fs_name": name, "is_physical": True}
+                DB["roms"][r["id"]] = r
+                DB["physical_made"].append(name)
+                return self.reply(201, rom_public(r))
             if len(parts) == 3 and parts[:2] == ["api", "roms"]:
                 if fault("get_error", [int(parts[2])]):
                     return self.reply(500, {"detail": "Internal Server Error"})
