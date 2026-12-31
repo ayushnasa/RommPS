@@ -1,5 +1,7 @@
 # Request games through QuestarrNG (design note, fork only)
 
+**Parked 1 Jan 2027: needs QuestarrNG changes (a, b), which are not planned.**
+
 Status: design only. Nothing is built. Researched against
 github.com/snapetech-org/QuestarrNG `main` on 1 Jan 2027. File references are
 to that repository.
