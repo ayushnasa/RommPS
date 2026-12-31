@@ -1069,6 +1069,8 @@ static int ps_folder_title(const char *path, char *out, size_t n) {
     return -1;
 }
 
+int gameid_ps_title_in(const char *text, char *out, size_t n) { return n >= 10 && text ? ps_name_title(text, out, n) : -1; }
+
 int gameid_ps4(const char *path, char *out, size_t n) {
     char id[64];
     if (n < 10) return -1;

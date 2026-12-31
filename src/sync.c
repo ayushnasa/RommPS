@@ -1488,26 +1488,40 @@ static void plain_title(const char *name, char *out, size_t n) {
     while (o && out[o - 1] == ' ') out[--o] = 0;
 }
 
+/* A game under its title id ("#PPSA38500": RomM's title_id, a tag, its
+ * file's name) and its names. The first game to have a key keeps it. */
+static void index_key(cJSON *idx, const char *key, const cJSON *it) {
+    if (key[0] && key[1] && !cJSON_GetObjectItemCaseSensitive(idx, key)) cJSON_AddNumberToObject(idx, key, jget_num(it, "id", 0));
+}
+
 static int index_name(const cJSON *it, const cJSON *page, int first, void *ctx) {
     (void)page, (void)first;
     if (!it) return 0;
+    char key[256];
+    const cJSON *tag;
+    key[0] = '#';
+    if (gameid_ps_title_in(jget_str(it, "title_id", ""), key + 1, sizeof key - 1) == 0) index_key(ctx, key, it);
+    cJSON_ArrayForEach(tag, cJSON_GetObjectItemCaseSensitive(it, "tags"))
+        if (cJSON_IsString(tag) && gameid_ps_title_in(tag->valuestring, key + 1, sizeof key - 1) == 0) index_key(ctx, key, it);
+    if (gameid_ps_title_in(jget_str(it, "fs_name", ""), key + 1, sizeof key - 1) == 0) index_key(ctx, key, it);
     const char *names[] = {jget_str(it, "name", ""), jget_str(it, "fs_name_no_ext", "")};
     for (size_t i = 0; i < 2; i++) {
-        char key[256];
         name_key(names[i], key, sizeof key);
-        if (key[0] && !cJSON_GetObjectItemCaseSensitive(ctx, key)) cJSON_AddNumberToObject(ctx, key, jget_num(it, "id", 0));
+        index_key(ctx, key, it);
     }
     return 0;
 }
 
-/* RomM's game of this name on the platform: its id, 0 for none, -1 when
- * RomM didn't answer. The platform's games are listed once a sync, and
- * again when fresh (after a create said one is there). */
-static int romm_game_named(scan_ctx *c, int platform, const char *name, int fresh) {
-    char pk[16], key[256], path[256];
+/* RomM's game on the platform with this title id (title_id, a tag or its
+ * file's name says it), else of this name: its id, 0 for none, -1 when RomM
+ * didn't answer. The platform's games are listed once a sync, and again
+ * when fresh (after a create said one is there). */
+static int romm_game_named(scan_ctx *c, int platform, const char *title_id, const char *name, int fresh) {
+    char pk[16], key[256], tkey[16], path[256];
     snprintf(pk, sizeof pk, "%d", platform);
+    snprintf(tkey, sizeof tkey, "#%s", title_id ? title_id : "");
     name_key(name, key, sizeof key);
-    if (!key[0]) return 0;
+    if (!key[0] && !tkey[1]) return 0;
     if (!c->romm_names) c->romm_names = cJSON_CreateObject();
     if (fresh) cJSON_DeleteItemFromObjectCaseSensitive(c->romm_names, pk);
     cJSON *idx = cJSON_GetObjectItemCaseSensitive(c->romm_names, pk);
@@ -1522,12 +1536,13 @@ static int romm_game_named(scan_ctx *c, int platform, const char *name, int fres
         }
         cJSON_AddItemToObject(c->romm_names, pk, idx);
     }
-    return (int)jget_num(idx, key, 0);
+    const int by_title = tkey[1] ? (int)jget_num(idx, tkey, 0) : 0;
+    return by_title ? by_title : key[0] ? (int)jget_num(idx, key, 0) : 0;
 }
 
 /* A physical game for the title on RomM: its id, 0 when RomM wouldn't make
  * one, -1 when it didn't answer. */
-static int make_physical_game(scan_ctx *c, int platform, const char *name) {
+static int make_physical_game(scan_ctx *c, int platform, const char *title_id, const char *name) {
     state_lock();
     const time_t refused = (time_t)jget_num(state_section("server"), "physical_refused_at", 0);
     state_unlock();
@@ -1544,7 +1559,7 @@ static int make_physical_game(scan_ctx *c, int platform, const char *name) {
     if (id > 0) {
         LOGI("made %s a physical game on RomM (rom %d, \"%s\") for its saves", title, id, jget_str(rom, "name", ""));
     } else if (st == 409) {
-        id = romm_game_named(c, platform, title, 1); /* there already, by a name the list has now */
+        id = romm_game_named(c, platform, title_id, title, 1); /* there already, by a name the list has now */
         if (id == 0) LOGW("RomM has %s already, but not by that name: its saves wait", title);
     } else if (st == 401 || st == 403) {
         /* A pairing from before RommPS asked for roms.write. */
@@ -1604,17 +1619,20 @@ static int console_save_game(scan_ctx *c, const profile_map *m, const char *titl
     if (id > 0 || (miss_at && now - miss_at < CONSOLE_SAVES_RETRY_SEC)) return id;
     int ids[4];
     char name[256];
-    if (platform_ids_for_map(c, m, ids, 4) == 0) return 0;
-    if (gameid_ps_app_name(app, name, sizeof name) != 0) {
-        LOGW("%s: no title in its param.json or param.sfo, so it has no RomM game: its saves aren't backed up", title_id);
-    } else {
-        for (int i = 0; i < (int)(sizeof ids / sizeof *ids) && ids[i] && id == 0; i++) {
-            id = romm_game_named(c, ids[i], name, 0);
-            if (id > 0) LOGI("%s (%s) is RomM's rom %d: its saves are backed up there", title_id, name, id);
-        }
-        if (id == 0) id = make_physical_game(c, ids[0], name);
-        if (id < 0) return 0; /* RomM didn't answer: asked again next sync */
+    const int nids = platform_ids_for_map(c, m, ids, 4);
+    if (nids == 0) return 0;
+    const int named = gameid_ps_app_name(app, name, sizeof name) == 0;
+    if (!named) name[0] = 0;
+    /* By its title id first, then its name. */
+    for (int i = 0; i < nids && id == 0; i++) {
+        id = romm_game_named(c, ids[i], title_id, name, 0);
+        if (id > 0) LOGI("%s (%s) is RomM's rom %d: its saves are backed up there", title_id, named ? name : "no title", id);
     }
+    if (id == 0 && named) id = make_physical_game(c, ids[0], title_id, name);
+    if (id < 0) return 0; /* RomM didn't answer: asked again next sync */
+    if (id == 0 && !named)
+        LOGW("%s: no title in its param.json or param.sfo, and RomM has no game with its title id: its saves aren't backed up",
+             title_id);
     state_lock();
     e = state_entry_ensure("console_saves", title_id);
     jset_num(e, "rom_id", id);

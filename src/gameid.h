@@ -77,6 +77,9 @@ int gameid_vita(const char *path, const char *apps, char *title_id, size_t tn, c
  * sce_sys/param.sfo TITLE_ID or param.json titleId, else the one its name
  * carries ("Game [CUSA00001].pkg"). */
 int gameid_ps4(const char *path, char *out, size_t n);
+/* A PS4 or PS5 title id set off from the rest of a text: a file name
+ * ("Game PPSA38500 v01.002.001.pkg"), a tag, RomM's title_id. */
+int gameid_ps_title_in(const char *text, char *out, size_t n);
 /* A disk image's (.ffpkg, .exfat), from where the console has it mounted: a
  * folder named after the image in one of mounts (comma separated), with the
  * game's sce_sys in it. -1 while it isn't mounted. */

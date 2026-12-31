@@ -85,13 +85,20 @@ admin rom '{"id":740,"platform_id":74,"name":"Astro","fs_name":"Astro"}'
 # Made by hand in RomM as a physical game, by its IGDB name.
 admin rom '{"id":750,"platform_id":74,"name":"007 First Light","fs_name":"007 First Light","is_physical":true}'
 admin rom '{"id":751,"platform_id":73,"name":"007 First Light","fs_name":"007 First Light PS4"}'
+# Games RomM knows by their title id, under other names: in the file's name, RomM's title_id, a tag.
+admin rom '{"id":760,"platform_id":74,"name":"Grand Theft Auto VI","fs_name":"Grand Theft Auto VI PPSA38500 v01.002.001.pkg"}'
+admin rom '{"id":761,"platform_id":74,"name":"Some Game","fs_name":"some.ffpkg","title_id":"PPSA77777"}'
+admin rom '{"id":762,"platform_id":74,"name":"Tagged Game","fs_name":"tagged.ffpkg","tags":["PPSA88888"]}'
 
 app PPSA01325 "ASTRO BOT"                 # downloaded here: synced as RommPS's own game
 app PPSA11386 "007 First Light™"          # RomM has it, by hand
 app PPSA22222 "New Game"                  # RomM has nothing of it
 app CUSA33333 "Old Game"                  # a PS4 game
 app PPSA55555 ""                          # no title to go by
-for t in PPSA01325 PPSA11386 PPSA22222 PPSA55555 PPSA44444; do mkdir -p "$ME/savedata_prospero/$t"; printf '%s-1' "$t" > "$ME/savedata_prospero/$t/sdimg_sce_sdmemory"; done
+app PPSA38500 "GTA6 Edition"              # by title id, whatever the names say
+app PPSA77777 "Totally Other"
+app PPSA88888 ""                          # no title, but RomM has its title id
+for t in PPSA01325 PPSA11386 PPSA22222 PPSA55555 PPSA44444 PPSA38500 PPSA77777 PPSA88888; do mkdir -p "$ME/savedata_prospero/$t"; printf '%s-1' "$t" > "$ME/savedata_prospero/$t/sdimg_sce_sdmemory"; done
 mkdir -p "$ME/savedata/CUSA33333"; printf 'old-1' > "$ME/savedata/CUSA33333/sdimg_SAVEDATA00"
 mkdir -p "$ME/savedata_prospero/not-a-title"   # PPSA44444 above: a save, but the game isn't installed
 
@@ -121,6 +128,10 @@ NEW=$(rom_named 74 "New Game"); OLD=$(rom_named 73 "Old Game")
 [[ "$(dump '[s["rom_id"] for s in d["saves"] if "PPSA44444" in s["file_name"] or "PPSA55555" in s["file_name"]]')" == "[]" ]] \
   || fail "a game that isn't installed, or has no title, has no RomM game to back up to"
 grep -q "PPSA55555: no title in its param.json or param.sfo" "$T/daemon.log" || fail "no word on the title with no name"
+for g in 760:PPSA38500 761:PPSA77777 762:PPSA88888; do
+  [[ "$(units "${g%%:*}")" == "${g#*:} ps5-console autosave-ps5-console ${g#*:}/sdimg_sce_sdmemory=${g#*:}-1" ]] \
+    || fail "RomM's game with the title id ${g#*:} must take its save: $(units "${g%%:*}")"
+done
 
 echo "3. the next sync makes nothing again, and sends nothing unchanged"
 syncnow
