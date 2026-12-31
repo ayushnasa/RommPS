@@ -318,6 +318,8 @@ int config_load(void) {
             if (cJSON_IsObject(players)) g_cfg.players = cJSON_Duplicate(players, 1);
             const cJSON *had = cJSON_GetObjectItemCaseSensitive(j, "players_had");
             if (cJSON_IsObject(had)) g_cfg.players_had = cJSON_Duplicate(had, 1);
+            const cJSON *isr = cJSON_GetObjectItemCaseSensitive(j, "installed_saves_rules");
+            if (cJSON_IsObject(isr)) g_cfg.installed_saves_rules = cJSON_Duplicate(isr, 1);
             /* Installs paired before the wizard existed are already set up. */
             const cJSON *sc = cJSON_GetObjectItemCaseSensitive(j, "setup_complete");
             g_cfg.setup_complete = sc ? cJSON_IsTrue(sc) : (g_cfg.token[0] && g_cfg.device_id[0]);
@@ -377,6 +379,8 @@ cJSON *config_to_json(int include_secrets) {
     cJSON_AddBoolToObject(j, "update_install", g_cfg.update_install);
     cJSON_AddBoolToObject(j, "esde_media", g_cfg.esde_media);
     cJSON_AddBoolToObject(j, "backup_installed_saves", g_cfg.backup_installed_saves);
+    if (g_cfg.installed_saves_rules && g_cfg.installed_saves_rules->child)
+        cJSON_AddItemToObject(j, "installed_saves_rules", cJSON_Duplicate(g_cfg.installed_saves_rules, 1));
     cJSON_AddNumberToObject(j, "keep_backups", g_cfg.keep_backups);
     cJSON_AddNumberToObject(j, "server_versions", g_cfg.server_versions);
     cJSON_AddNumberToObject(j, "download_concurrency", g_cfg.download_concurrency);

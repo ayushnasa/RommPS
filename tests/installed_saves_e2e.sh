@@ -238,4 +238,40 @@ ANOTHER=$(rom_named 74 "Another Game")
   || fail "after the new pairing the game must be made and its save sent: $ANOTHER $(dump 'd["physical_made"]')"
 [[ "$(units 750 | wc -l)" -ge 1 && "$(units "$NEW" | wc -l)" -ge 1 ]] || fail "the pairing again lost what was synced"
 
+echo "8. an app RomM finds no game of isn't kept; excluded is never sent; included anyway is"
+admin no_metadata '{"names":["Some Video App"]}'
+app PPSA80001 "Some Video App"
+app PPSA80002 "Excluded Game"
+app PPSA80003 "Video Service"; echo '{"applicationCategoryType":65536,"localizedParameters":{"defaultLanguage":"en-US","en-US":{"titleName":"Video Service"}}}' > "$T/appsmeta/PPSA80003/param.json"
+mkdir -p "$T/apps/CUSA80004" "$T/appsmeta/CUSA80004"; python3 "$ROOT/tests/make_disc.py" sfo "$T/appsmeta/CUSA80004/param.sfo" TITLE_ID=CUSA80004 CATEGORY=gde "TITLE=Old Video"
+mkdir -p "$ME/savedata/CUSA80004"; printf 'video' > "$ME/savedata/CUSA80004/sdimg_SAVEDATA00"
+for t in PPSA80001 PPSA80002 PPSA80003; do mkdir -p "$ME/savedata_prospero/$t"; printf '%s-1' "$t" > "$ME/savedata_prospero/$t/sdimg_sce_sdmemory"; done
+post /api/installed-saves '{"title_id":"PPSA80002","rule":"exclude"}' >/dev/null
+made=$(dump 'len(d["physical_made"])')
+syncnow
+[[ "$(dump 'len(d["deleted_roms"])')" == 1 && "$(rom_named 74 "Some Video App")" == 0 ]] \
+  || fail "a physical game RomM found no game for must be taken off again: $(dump 'd["deleted_roms"]')"
+[[ "$(dump 'len(d["physical_made"])')" == $((made + 1)) ]] || fail "an excluded title must not get a RomM game: $(dump 'd["physical_made"]')"
+[[ "$(dump '[s["file_name"] for s in d["saves"] if s["file_name"].startswith(("PPSA80001", "PPSA80002", "PPSA80003", "CUSA80004"))]')" == "[]" ]] \
+  || fail "neither the apps nor the excluded title may be sent"
+[[ "$(dump '[n for n in d["physical_made"] if n in ("Video Service", "Old Video")]')" == "[]" ]] \
+  || fail "an app its param says isn't a game must not get a RomM game: $(dump 'd["physical_made"]')"
+state() { curl -sf "$API/api/installed-saves" | python3 -c "import json,sys; print(next(('%s %s' % (t['skip'] or '-', t['rule'] or '-')) for t in json.load(sys.stdin) if t['title_id'] == '$1'))"; }
+[[ "$(state PPSA80001)" == "no_meta -" && "$(state PPSA80002)" == "excluded exclude" && "$(state PPSA22222)" == "- -" &&
+   "$(state PPSA80003)" == "not_a_game -" && "$(state CUSA80004)" == "not_a_game -" ]] \
+  || fail "the list must say why: $(state PPSA80001) / $(state PPSA80002) / $(state PPSA22222) / $(state PPSA80003) / $(state CUSA80004)"
+syncnow
+[[ "$(dump 'len(d["physical_made"])')" == $((made + 1)) ]] || fail "an app found to be no game must not be made again every sync"
+post /api/installed-saves '{"title_id":"PPSA80001","rule":"include"}' >/dev/null
+syncnow
+APP=$(rom_named 74 "Some Video App")
+[[ "$APP" -gt 0 && "$(units "$APP")" == "PPSA80001 ps5-console autosave-ps5-console PPSA80001/sdimg_sce_sdmemory=PPSA80001-1" ]] \
+  || fail "included anyway, its physical game stays and its save goes up: $APP $(dump 'd["deleted_roms"]')"
+[[ "$(state PPSA80001)" == "- include" ]] || fail "included: $(state PPSA80001)"
+post /api/installed-saves '{"title_id":"PPSA80002","rule":"auto"}' >/dev/null
+syncnow
+[[ "$(units "$(rom_named 74 "Excluded Game")")" == "PPSA80002 "* ]] || fail "back to automatic, the title is backed up"
+r=$(curl -s -X POST "$API/api/installed-saves" -d '{"title_id":"../etc","rule":"exclude"}')
+[[ "$r" == *"not a title id"* ]] || fail "a rule for something that isn't a title id: $r"
+
 echo "OK"

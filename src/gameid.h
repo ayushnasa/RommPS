@@ -88,6 +88,10 @@ int gameid_ps_image(const char *path, const char *mounts, char *out, size_t n);
  * <apps>meta/<id> (the console's copy of its param.json or param.sfo, beside
  * <apps>/<id>), else the app's own sce_sys. -1 when neither says. */
 int gameid_ps_app_name(const char *app_dir, char *out, size_t n);
+/* Whether an installed PS4 or PS5 app is a game, by its param (the same
+ * files as gameid_ps_app_name): 1 a game, 0 an app that isn't (a video
+ * service, a system app), -1 when the param doesn't say. */
+int gameid_ps_app_kind(const char *app_dir);
 
 /* A ScummVM game's target, what it names its saves after ("monkey2" for
  * monkey2.000): the first line of ES-DE's .scummvm file (the file itself, or

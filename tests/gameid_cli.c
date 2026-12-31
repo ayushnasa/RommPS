@@ -7,6 +7,7 @@
  *   gameid_cli ps4 <game>    prints the PS4 title id, or "-"
  *   gameid_cli psimage <image> <mounts>  prints a mounted disk image's title id, or "-"
  *   gameid_cli psname <app folder>  prints an installed PS4 or PS5 app's title, or "-"
+ *   gameid_cli pskind <app folder>  prints "game", "app" (not a game), or "-" when its param doesn't say
  *   gameid_cli saturn <disc>   prints the Saturn product number as YmirStation names files by it, or "-"
  *   gameid_cli scummvm <game> [scummvm.ini]   prints the ScummVM target, or "-"
  *   gameid_cli xbox-short <game>   prints "<needs> <has>" for an image cut short, or "-" */
@@ -39,6 +40,11 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "ps4")) {
         printf("%s\n", gameid_ps4(argv[2], serial, sizeof serial) == 0 ? serial : "-");
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "pskind")) {
+        const int k = gameid_ps_app_kind(argv[2]);
+        printf("%s\n", k == 1 ? "game" : k == 0 ? "app" : "-");
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "psname")) {

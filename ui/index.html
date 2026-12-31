@@ -321,6 +321,7 @@ document.title = APP;
     <div id="backupInstalledRow" style="display:none">
     <div class="toggle"><input type="checkbox" id="backupInstalled"><label for="backupInstalled">Back up saves of all installed games</label></div>
     <p class="muted">Also the games installed from a disc, the store or another installer. Their saves only go up to RomM, never back, and RomM gets a physical game for one it doesn't have.</p>
+    <details id="instSavesBox"><summary class="muted">Installed games</summary><div id="instSaves"><p class="muted">None seen yet: they show after a sync.</p></div></details>
     </div>
     <details>
       <summary class="muted">More</summary>
@@ -1770,6 +1771,32 @@ $("instList").onclick = function (ev) {
     .catch(function (e) { b.disabled = false; toast(e.message, 1); });
 };
 
+// Installed games whose saves are backed up (backup_installed_saves): which, or why not.
+var INST_SKIP = {
+  excluded: ["Excluded", "off"], not_a_game: ["Skipped: an app, not a game", "off"], no_meta: ["Skipped: not found as a game", "off"],
+  no_title: ["Skipped: no title", "off"], no_scope: ["Waiting: pair again to allow adding games", "warn"],
+  taken: ["Skipped: its RomM game is another title's", "warn"], shares_game: ["Skipped: its RomM game is another title's", "warn"],
+  not_found: ["Waiting for RomM", "warn"], refused: ["Waiting for RomM", "warn"]
+};
+function loadInstalledSaves() {
+  api("GET", "/api/installed-saves").then(function (list) {
+    list.sort(function (a, b) { return (a.name || a.title_id) < (b.name || b.title_id) ? -1 : 1; });
+    $("instSaves").innerHTML = list.length ? "<table><tbody>" + list.map(function (t) {
+      var st = t.skip ? INST_SKIP[t.skip] || [t.skip, "off"] : t.rom_id ? ["Backed up", "ok"] : ["Not yet", "off"];
+      var btns = (t.rule !== "exclude" ? '<button class="small" data-inst-rule="exclude" data-tid="' + esc(t.title_id) + '">Exclude</button> ' : "") +
+        (t.rule !== "include" && /^(not_a_game|no_meta|no_title)$/.test(t.skip) ? '<button class="small" data-inst-rule="include" data-tid="' + esc(t.title_id) + '">Include anyway</button> ' : "") +
+        (t.rule ? '<button class="small" data-inst-rule="auto" data-tid="' + esc(t.title_id) + '">Automatic</button>' : "");
+      return "<tr><td>" + esc(t.name || t.title_id) + ' <small class="muted">' + esc(t.title_id) + "</small></td><td>" + pill(st[0], st[1]) + "</td><td>" + btns + "</td></tr>";
+    }).join("") + "</tbody></table>" : '<p class="muted">None seen yet: they show after a sync.</p>';
+  }).catch(function () {});
+}
+$("instSaves").onclick = function (ev) {
+  var b = ev.target.closest("button[data-inst-rule]"); if (!b) return;
+  b.disabled = true;
+  api("POST", "/api/installed-saves", { title_id: b.dataset.tid, rule: b.dataset.instRule }).then(function () { toast("Saved: it counts from the next sync"); loadInstalledSaves(); })
+    .catch(function (e) { b.disabled = false; toast(e.message, 1); });
+};
+
 // Settings
 function loadSettings() {
   loadCert();
@@ -1789,6 +1816,7 @@ function loadSettings() {
     $("updAuto").checked = !!c.update_install;
     $("backupInstalled").checked = !!c.backup_installed_saves;
     if (c.backup_installed_saves) $("backupInstalledRow").style.display = "";
+    loadInstalledSaves();
     state.cfg = c;
     $("themeSel").innerHTML = THEMES.map(function (t) { return '<option value="' + t.id + '"' + (t.id === c.ui_theme ? " selected" : "") + ">" + esc(t.name) + "</option>"; }).join("");
   });

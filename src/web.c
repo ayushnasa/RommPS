@@ -1774,6 +1774,18 @@ static void route(request *r) {
         else send_ok(fd);
         return;
     }
+    if (is_get && !strcmp(r->path, "/api/installed-saves")) { /* the installed titles whose saves are backed up, or why not */
+        send_json(fd, 200, sync_installed_saves());
+        return;
+    }
+    if (is_post && !strcmp(r->path, "/api/installed-saves")) { /* {"title_id", "rule": "include" | "exclude" | "auto"} */
+        cJSON *j = body_json(r);
+        const int rc = sync_installed_rule(jget_str(j, "title_id", ""), jget_str(j, "rule", ""), err, sizeof err);
+        cJSON_Delete(j);
+        if (rc) send_error(fd, 400, err);
+        else send_ok(fd);
+        return;
+    }
     if (is_get && !strcmp(r->path, "/api/install/check")) { /* ?rom_id: the space a package game needs, both ways */
         cJSON *o = library_install_check(qint(r, "rom_id", 0), err, sizeof err);
         if (o) send_json(fd, 200, o);

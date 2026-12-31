@@ -1137,6 +1137,60 @@ int gameid_ps_app_name(const char *app_dir, char *out, size_t n) {
     return -1;
 }
 
+/* PS5 param.json's applicationCategoryType: 0 a game; 0x10000 and up media
+ * apps (0x10000 native, 0x10100 React Native, 0x10200 web), 0x20000 and up
+ * system apps and daemons (PSDevWiki, Param.json). -1: not there. */
+static int ps_json_kind(const char *file) {
+    char *txt = read_file(file, NULL);
+    cJSON *j = txt ? cJSON_Parse(txt) : NULL;
+    free(txt);
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(j, "applicationCategoryType");
+    int kind = -1;
+    if (cJSON_IsNumber(t)) {
+        const long v = (long)t->valuedouble;
+        kind = v == 0 ? 1 : (v & 0x10000) || v >= 0x20000 ? 0 : -1;
+    }
+    cJSON_Delete(j);
+    return kind;
+}
+
+/* PS4 param.sfo's CATEGORY: "gd" a game (and "gdo" a PS2 classic, "gp…" a
+ * patch's); "gde"/"gdk" video services, "gdn" Spotify and the like, "gdc"
+ * big non-game apps, "gdl" PS Now, "gdd" background apps (PSDevWiki,
+ * Param.sfo; Sony's own title list). -1: another or none. */
+static int ps_sfo_kind(const char *file) {
+    char cat[16];
+    if (sfo_file_get(file, "CATEGORY", cat, sizeof cat) != 0) return -1;
+    for (char *p = cat; *p; p++) *p = (char)tolower((unsigned char)*p);
+    if (!strcmp(cat, "gd") || !strcmp(cat, "gdo") || !strncmp(cat, "gp", 2)) return 1;
+    static const char *const apps[] = {"gde", "gdk", "gdn", "gdc", "gdl", "gdd"};
+    for (size_t i = 0; i < sizeof apps / sizeof *apps; i++)
+        if (!strcmp(cat, apps[i])) return 0;
+    return -1;
+}
+
+int gameid_ps_app_kind(const char *app_dir) {
+    char meta[PATH_MAX_LEN], file[PATH_MAX_LEN + 32];
+    const char *base = path_basename(app_dir);
+    const size_t at = (size_t)(base - app_dir);
+    meta[0] = 0;
+    if (at >= 2 && at + 8 + strlen(base) < sizeof meta) snprintf(meta, sizeof meta, "%.*smeta/%s", (int)(at - 1), app_dir, base);
+    const char *dirs[] = {meta, app_dir};
+    for (size_t i = 0; i < 2; i++) {
+        if (!dirs[i][0]) continue;
+        static const char *const jsons[] = {"param.json", "sce_sys/param.json"}, *const sfos[] = {"param.sfo", "sce_sys/param.sfo"};
+        for (size_t k = 0; k < 2; k++) {
+            snprintf(file, sizeof file, "%s/%s", dirs[i], jsons[k]);
+            const int kind = file_exists(file) ? ps_json_kind(file) : -1;
+            if (kind >= 0) return kind;
+            snprintf(file, sizeof file, "%s/%s", dirs[i], sfos[k]);
+            const int skind = file_exists(file) ? ps_sfo_kind(file) : -1;
+            if (skind >= 0) return skind;
+        }
+    }
+    return -1;
+}
+
 int gameid_ps_image(const char *path, const char *mounts, char *out, size_t n) {
     char list[512], stem[256], *save = NULL;
     if (n < 10 || dir_exists(path)) return -1;

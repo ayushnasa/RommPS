@@ -1585,18 +1585,31 @@ static int romm_game_named(scan_ctx *c, int platform, const char *title_id, cons
     return by_name;
 }
 
-/* A physical game for the title on RomM: its id, 0 when RomM wouldn't make
- * one, -1 when it didn't answer. */
-static int make_physical_game(scan_ctx *c, int platform, const char *title_id, const char *name) {
+/* Whether RomM found the game it made in a metadata source: a game RomM
+ * can't match there (an app that isn't a game, a homebrew tool) isn't kept. */
+static int has_metadata(const cJSON *rom) {
+    static const char *const ids[] = {"igdb_id", "ss_id", "moby_id", "launchbox_id"};
+    for (size_t i = 0; i < sizeof ids / sizeof *ids; i++)
+        if (jget_num(rom, ids[i], 0) > 0) return 1;
+    return 0;
+}
+
+/* A physical game for the title on RomM: its id; 0 when RomM wouldn't make
+ * one (*why says why: "no_scope", "taken", "refused"); -1 when it didn't
+ * answer; -2 when it isn't a game by RomM's metadata (made, then taken off
+ * again). keep_any: kept all the same (the user said to include it). */
+static int make_physical_game(scan_ctx *c, int platform, const char *title_id, const char *name, int keep_any, const char **why) {
     state_lock();
     const time_t refused = (time_t)jget_num(state_section("server"), "physical_refused_at", 0);
     state_unlock();
     char title[256];
     plain_title(name, title, sizeof title);
+    *why = "refused";
     if (refused && time(NULL) - refused < CONSOLE_SAVES_RETRY_SEC) {
         /* Which games a pairing with roms.write would make: before one, the
          * list to check (an app that isn't a game, say). Once a day each. */
         LOGI("%s (%s): RomM has no game of it; a pairing with roms.write makes \"%s\" a physical game", title_id, name, title);
+        *why = "no_scope";
         return 0;
     }
     cJSON *body = cJSON_CreateObject();
@@ -1606,11 +1619,26 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
     cJSON *rom = romm_call("POST", "/api/roms/physical", body, &st);
     cJSON_Delete(body);
     int id = (st == 200 || st == 201) ? (int)jget_num(rom, "id", 0) : 0;
-    if (id > 0) {
+    if (id > 0 && !keep_any && !has_metadata(rom)) {
+        /* RomM matched it to nothing: most likely an app (a video service, a
+         * homebrew tool) that keeps save data. The game just made, and only
+         * that one, goes again. "Include anyway" in the web UI keeps it. */
+        char del[64];
+        long dst = 0;
+        snprintf(del, sizeof del, "{\"roms\":[%d]}", id);
+        cJSON *dbody = cJSON_Parse(del);
+        cJSON_Delete(romm_call("POST", "/api/roms/delete", dbody, &dst));
+        cJSON_Delete(dbody);
+        if (dst == 200) LOGI("%s (%s): RomM found no game of that name, so it's no game of RomM's: its saves aren't backed up", title_id, title);
+        else LOGW("%s (%s): RomM found no game of that name, and rom %d it made couldn't be taken off again (HTTP %ld): delete it in RomM",
+                  title_id, title, id, dst);
+        id = -2;
+    } else if (id > 0) {
         LOGI("made %s a physical game on RomM (rom %d, \"%s\") for its saves", title, id, jget_str(rom, "name", ""));
     } else if (st == 409) {
         id = romm_game_named(c, platform, title_id, title, 1); /* there already, by a name the list has now */
         if (id == 0) LOGW("RomM has %s already, as another title's game or by another name: its saves wait", title);
+        *why = "taken";
     } else if (st == 401 || st == 403) {
         /* A pairing from before RommPS asked for roms.write. */
         LOGW("this pairing can't add games to RomM (it needs the roms.write scope): pair again to back up the saves of "
@@ -1619,6 +1647,7 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
         jset_num(state_section("server"), "physical_refused_at", (double)time(NULL));
         state_unlock();
         LOGI("%s (%s): RomM has no game of it; a pairing with roms.write makes \"%s\" a physical game", title_id, name, title);
+        *why = "no_scope";
     } else if (st == 0 || st >= 500) {
         id = -1;
     } else {
@@ -1628,6 +1657,27 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
     }
     cJSON_Delete(rom);
     return id;
+}
+
+/* The user's word on an installed title (installed_saves_rules): 1 include
+ * it anyway, -1 exclude it, 0 as RommPS sees fit. */
+static int installed_rule(const char *title_id) {
+    config_lock();
+    const char *r = jget_str(g_cfg.installed_saves_rules, title_id, "");
+    const int rule = !strcmp(r, "include") ? 1 : !strcmp(r, "exclude") ? -1 : 0;
+    config_unlock();
+    return rule;
+}
+
+/* Why an installed title's saves aren't backed up, for the web UI's list
+ * (sync_installed_saves); NULL: they are. */
+static void note_skip(const char *title_id, const char *why, const char *name) {
+    state_lock();
+    cJSON *e = state_entry_ensure("console_saves", title_id);
+    if (why) jset_str(e, "skip", why);
+    else cJSON_DeleteItemFromObjectCaseSensitive(e, "skip");
+    if (name && name[0]) jset_str(e, "name", name);
+    state_unlock();
 }
 
 /* The title ids of the console's games downloaded here, comma separated,
@@ -1657,14 +1707,22 @@ static const local_rom *rom_in_scan(const scan_ctx *c, int rom_id) {
 }
 
 /* The RomM game for an installed title: recorded, else found or made.
- * 0 when there's none yet (asked again after a day). */
-static int console_save_game(scan_ctx *c, const profile_map *m, const char *title_id, const char *app) {
+ * 0 when there's none yet (asked again after a day), or it isn't one to
+ * back up (not a game: asked again only when the user says to). rule: as
+ * installed_rule. */
+static int console_save_game(scan_ctx *c, const profile_map *m, const char *title_id, const char *app, int rule) {
     const time_t now = time(NULL);
+    char skip[16];
     state_lock();
     cJSON *e = state_entry("console_saves", title_id);
     int id = e ? (int)jget_num(e, "rom_id", 0) : 0;
-    const time_t miss_at = e ? (time_t)jget_num(e, "miss_at", 0) : 0, seen_at = e ? (time_t)jget_num(e, "seen_at", 0) : 0;
+    time_t miss_at = e ? (time_t)jget_num(e, "miss_at", 0) : 0;
+    const time_t seen_at = e ? (time_t)jget_num(e, "seen_at", 0) : 0;
+    str_copy(skip, sizeof skip, e ? jget_str(e, "skip", "") : "");
     state_unlock();
+    const int not_game = !strcmp(skip, "not_a_game") || !strcmp(skip, "no_meta");
+    if (not_game && rule != 1) return 0; /* until the user says to include it */
+    if (not_game || rule == 1) miss_at = 0;
     if (id > 0 && now - seen_at >= CONSOLE_SAVES_RETRY_SEC) {
         /* Still RomM's? Once a day: one deleted there is found again. */
         char api[64];
@@ -1688,19 +1746,36 @@ static int console_save_game(scan_ctx *c, const profile_map *m, const char *titl
     char name[256];
     const int nids = platform_ids_for_map(c, m, ids, 4);
     if (nids == 0) return 0;
-    const int named = gameid_ps_app_name(app, name, sizeof name) == 0;
+    int named = gameid_ps_app_name(app, name, sizeof name) == 0;
     if (!named) name[0] = 0;
+    /* What its param says it is: a video service or a system app isn't
+     * backed up, unless the user said to include it. */
+    if (rule != 1 && gameid_ps_app_kind(app) == 0) {
+        LOGI("%s (%s): an app, not a game, by its param: its saves aren't backed up", title_id, named ? name : "no title");
+        note_skip(title_id, "not_a_game", name);
+        state_lock();
+        state_save();
+        state_unlock();
+        return 0;
+    }
     /* By its title id first, then its name. */
     for (int i = 0; i < nids && id == 0; i++) {
         id = romm_game_named(c, ids[i], title_id, name, 0);
         if (id > 0) LOGI("%s (%s) is RomM's rom %d: its saves are backed up there", title_id, named ? name : "no title", id);
     }
+    if (id == 0 && !named && rule == 1) { /* included with no title: it goes by its title id */
+        str_copy(name, sizeof name, title_id);
+        named = 1;
+    }
     if (id == 0 && named && !c->may_create) return 0; /* a look, not a sync: nothing made, nothing recorded */
-    if (id == 0 && named) id = make_physical_game(c, ids[0], title_id, name);
-    if (id < 0) return 0; /* RomM didn't answer: asked again next sync */
+    const char *why = named ? "not_found" : "no_title";
+    if (id == 0 && named) id = make_physical_game(c, ids[0], title_id, name, rule == 1, &why);
+    if (id == -1) return 0; /* RomM didn't answer: asked again next sync */
+    if (id == -2) why = "no_meta";
     if (id == 0 && !named)
         LOGW("%s: no title in its param.json or param.sfo, and RomM has no game with its title id: its saves aren't backed up",
              title_id);
+    if (id < 0) id = 0;
     state_lock();
     e = state_entry_ensure("console_saves", title_id);
     jset_num(e, "rom_id", id);
@@ -1708,8 +1783,13 @@ static int console_save_game(scan_ctx *c, const profile_map *m, const char *titl
     jset_str(e, "profile", m->profile_id); /* for the list of what's synced (sync_tracked) */
     jset_str(e, "platform_dir", m->platform_dir);
     jset_num(e, "seen_at", (double)now);
-    if (id > 0) cJSON_DeleteItemFromObjectCaseSensitive(e, "miss_at");
-    else jset_num(e, "miss_at", (double)now);
+    if (id > 0) {
+        cJSON_DeleteItemFromObjectCaseSensitive(e, "miss_at");
+        cJSON_DeleteItemFromObjectCaseSensitive(e, "skip");
+    } else {
+        jset_num(e, "miss_at", (double)now);
+        jset_str(e, "skip", why);
+    }
     state_save();
     state_unlock();
     return id;
@@ -1737,7 +1817,14 @@ static void scan_installed_saves(scan_ctx *c) {
             for (int k = 0; k < 9 && ok; k++) ok = k < 4 ? isupper((unsigned char)t[k]) : isdigit((unsigned char)t[k]);
             path_join(sub, sizeof sub, root, t);
             if (!ok || !dir_exists(sub) || detect_app_dir(t, app, sizeof app) != 0 || (here && list_has(here, t))) continue;
-            const int rom_id = console_save_game(c, m, t, app);
+            const int rule = installed_rule(t);
+            if (rule < 0) { /* the user excluded it: nothing asked, nothing sent */
+                char name[256] = "";
+                gameid_ps_app_name(app, name, sizeof name);
+                note_skip(t, "excluded", name);
+                continue;
+            }
+            const int rom_id = console_save_game(c, m, t, app, rule);
             if (rom_id <= 0) continue;
             /* One RomM game, one save slot: a second title on it (matched
              * before the other was downloaded here, say) would have its
@@ -1750,8 +1837,10 @@ static void scan_installed_saves(scan_ctx *c) {
                 if (!said)
                     LOGW("%s: RomM's rom %d is %s's here too, so %s's saves aren't backed up", t, rom_id,
                          other->backup_only ? other->game_id : path_basename(other->path), t);
+                note_skip(t, "shares_game", NULL);
                 continue;
             }
+            note_skip(t, NULL, NULL);
             local_rom r;
             memset(&r, 0, sizeof r);
             str_copy(r.path, sizeof r.path, app);
@@ -1766,6 +1855,59 @@ static void scan_installed_saves(scan_ctx *c) {
         if (d) closedir(d);
     }
     free(here);
+}
+
+cJSON *sync_installed_saves(void) {
+    cJSON *out = cJSON_CreateArray(), *rules;
+    const cJSON *e;
+    config_lock();
+    rules = cJSON_Duplicate(g_cfg.installed_saves_rules, 1);
+    config_unlock();
+    state_lock();
+    cJSON_ArrayForEach(e, state_section("console_saves")) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "title_id", e->string);
+        cJSON_AddStringToObject(o, "name", jget_str(e, "name", ""));
+        cJSON_AddNumberToObject(o, "rom_id", jget_num(e, "rom_id", 0));
+        cJSON_AddStringToObject(o, "skip", jget_str(e, "skip", ""));
+        cJSON_AddStringToObject(o, "rule", jget_str(rules, e->string, ""));
+        cJSON_AddBoolToObject(o, "installed", detect_app_installed(e->string));
+        cJSON_AddItemToArray(out, o);
+    }
+    state_unlock();
+    cJSON_Delete(rules);
+    return out;
+}
+
+int sync_installed_rule(const char *title_id, const char *rule, char *err, int en) {
+    int ok = strlen(title_id) == 9;
+    for (int k = 0; k < 9 && ok; k++) ok = k < 4 ? isupper((unsigned char)title_id[k]) : isdigit((unsigned char)title_id[k]);
+    if (!ok) {
+        snprintf(err, (size_t)en, "not a title id: %s", title_id);
+        return -1;
+    }
+    if (strcmp(rule, "include") != 0 && strcmp(rule, "exclude") != 0 && strcmp(rule, "auto") != 0) {
+        snprintf(err, (size_t)en, "rule must be include, exclude or auto");
+        return -1;
+    }
+    config_lock();
+    if (!g_cfg.installed_saves_rules) g_cfg.installed_saves_rules = cJSON_CreateObject();
+    cJSON_DeleteItemFromObjectCaseSensitive(g_cfg.installed_saves_rules, title_id);
+    if (strcmp(rule, "auto") != 0) cJSON_AddStringToObject(g_cfg.installed_saves_rules, title_id, rule);
+    const int rc = config_save();
+    config_unlock();
+    /* Looked at afresh at the next sync. */
+    state_lock();
+    cJSON *e = state_entry("console_saves", title_id);
+    if (e) {
+        cJSON_DeleteItemFromObjectCaseSensitive(e, "skip");
+        cJSON_DeleteItemFromObjectCaseSensitive(e, "miss_at");
+    }
+    state_save();
+    state_unlock();
+    if (rc) snprintf(err, (size_t)en, "could not save config");
+    else LOGI("%s: %s", title_id, !strcmp(rule, "include") ? "included anyway" : !strcmp(rule, "exclude") ? "excluded" : "back to as RommPS sees it");
+    return rc ? -1 : 0;
 }
 
 

@@ -45,6 +45,10 @@ typedef struct {
     char ui_theme[24];        /* web UI theme id (ui/themes/<id>.css) */
     int esde_media;           /* give ES-DE the artwork of the games we download (esde.h) */
     int backup_installed_saves; /* the console's own installed games not downloaded here: their saves go up to RomM (sync.c) */
+    /* Per installed title, the user's word on it: {"PPSA01234": "exclude"
+     * (never backed up) or "include" (backed up even when it doesn't look
+     * like a game)}. NULL or an object. */
+    cJSON *installed_saves_rules;
     char server_version[32];
 
     /* Several people on one console (#60). token, device_id, username,

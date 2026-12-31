@@ -117,6 +117,8 @@ DB = {
     "refused_uploads": 0,  # uploads turned away for it
     "denied_scopes": [],  # what the token may not do: a pairing from before RommPS asked for it
     "physical_made": [],  # names of the physical games made through the API
+    "no_metadata": [],  # names no metadata source knows: their physical games get no igdb_id
+    "deleted_roms": [],  # ids taken off through POST /api/roms/delete
     "open_downloads": False,  # DISABLE_DOWNLOAD_ENDPOINT_AUTH: a game's file to anyone, no sign-in
     "open_fetches": 0,  # those asked for without a sign-in
     "next_id": 100,
@@ -421,6 +423,9 @@ class H(BaseHTTPRequestHandler):
             if p == "/_admin/open_downloads" and method == "POST":
                 DB["open_downloads"] = bool(self.json_body().get("on", True))
                 return self.reply(200, {})
+            if p == "/_admin/no_metadata" and method == "POST":  # {"names": [...]}: matched to nothing, as an app would be
+                DB["no_metadata"] = self.json_body().get("names", [])
+                return self.reply(200, {})
             if p == "/_admin/scopes" and method == "POST":  # {"deny": ["roms.write", "roms.user.write"]}
                 DB["denied_scopes"] = self.json_body().get("deny", [])
                 return self.reply(200, {})
@@ -555,7 +560,7 @@ class H(BaseHTTPRequestHandler):
                                         "states": [save_public(s) for s in DB["states"].values()],
                                         "sessions": DB["sessions"],
                                         "asset_hits": DB["asset_hits"], "device_name": DB["device_name"], "pairings": len(DB["pending"]),
-                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"], "open_fetches": DB["open_fetches"],
+                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"], "open_fetches": DB["open_fetches"], "deleted_roms": DB["deleted_roms"],
                                         "collection_fails": DB["collection_fails"],
                                         "cards": [{"name": c["name"], "emulator": c["emulator"], "versions": len(c["versions"]),
                                                    "latest": card_latest(c), "latest_md5": card_latest_md5(c)}
@@ -664,9 +669,18 @@ class H(BaseHTTPRequestHandler):
                 if any(r["platform_id"] == b["platform_id"] and r["fs_name"] == name for r in DB["roms"].values()):
                     return self.reply(409, {"detail": "%r has already been added to this platform" % name})
                 r = {"id": next_id(), "platform_id": b["platform_id"], "name": name, "fs_name": name, "is_physical": True}
+                r["igdb_id"] = None if name in DB["no_metadata"] else 900000 + r["id"]
                 DB["roms"][r["id"]] = r
                 DB["physical_made"].append(name)
                 return self.reply(201, rom_public(r))
+            if p == "/api/roms/delete" and method == "POST":
+                if "roms.write" in DB["denied_scopes"]:
+                    return self.reply(403, {"detail": "Forbidden"})
+                b = self.json_body()
+                assert not b.get("delete_from_fs"), "a physical game has no files to delete"
+                gone = [i for i in b.get("roms", []) if DB["roms"].pop(i, None) is not None]
+                DB["deleted_roms"] += gone
+                return self.reply(200, {"successful_items": len(gone), "failed_items": 0, "errors": []})
             if len(parts) == 3 and parts[:2] == ["api", "roms"]:
                 if fault("get_error", [int(parts[2])]):
                     return self.reply(500, {"detail": "Internal Server Error"})

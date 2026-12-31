@@ -14,6 +14,14 @@ void sync_new_pairing(void);
 /* Any pairing, the same RomM's again included: what the old token wasn't
  * allowed to do is tried again at once. */
 void sync_paired(void);
+/* The installed titles with save folders (backup_installed_saves):
+ * [{title_id, name, rom_id, skip, rule, installed}]; skip says why one isn't
+ * backed up ("excluded", "not_a_game", "no_meta", "no_title", "no_scope",
+ * "taken", "shares_game", "not_found", "refused"), "" when it is. */
+cJSON *sync_installed_saves(void);
+/* The user's word on one: "include" (anyway), "exclude" or "auto". 0, or -1
+ * with why in err. */
+int sync_installed_rule(const char *title_id, const char *rule, char *err, int en);
 /* Paired again, or the server moved: the next failed sync is one worth a
  * notification again (they're told once an outage). */
 void sync_outage_over(void);
