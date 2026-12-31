@@ -174,6 +174,7 @@ static int finish_pairing(const char *base, const char *token, const char *devic
     if (!again) users_paired();
     if (again) LOGI("paired again with the same RomM: what's synced with it stays");
     else sync_new_pairing();
+    sync_paired();
     sync_request("paired");
     return 0;
 }

@@ -1591,9 +1591,14 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
     state_lock();
     const time_t refused = (time_t)jget_num(state_section("server"), "physical_refused_at", 0);
     state_unlock();
-    if (refused && time(NULL) - refused < CONSOLE_SAVES_RETRY_SEC) return 0; /* said when it was refused */
     char title[256];
     plain_title(name, title, sizeof title);
+    if (refused && time(NULL) - refused < CONSOLE_SAVES_RETRY_SEC) {
+        /* Which games a pairing with roms.write would make: before one, the
+         * list to check (an app that isn't a game, say). Once a day each. */
+        LOGI("%s (%s): RomM has no game of it; a pairing with roms.write makes \"%s\" a physical game", title_id, name, title);
+        return 0;
+    }
     cJSON *body = cJSON_CreateObject();
     cJSON_AddNumberToObject(body, "platform_id", platform);
     cJSON_AddStringToObject(body, "name", title);
@@ -1613,6 +1618,7 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
         state_lock();
         jset_num(state_section("server"), "physical_refused_at", (double)time(NULL));
         state_unlock();
+        LOGI("%s (%s): RomM has no game of it; a pairing with roms.write makes \"%s\" a physical game", title_id, name, title);
     } else if (st == 0 || st >= 500) {
         id = -1;
     } else {
@@ -5073,6 +5079,17 @@ static void forget_server_records(int keep_roms) {
     cJSON_DeleteItemFromObjectCaseSensitive(state_section("server"), "upload_limit_at");
     cJSON_DeleteItemFromObjectCaseSensitive(state_section("server"), "physical_refused_at");
     __atomic_add_fetch(&g_forgot, 1, __ATOMIC_RELAXED);
+}
+
+void sync_paired(void) {
+    /* What the last token couldn't do (make physical games) is tried again
+     * at once with this one, not a day later. */
+    state_lock();
+    cJSON_DeleteItemFromObjectCaseSensitive(state_section("server"), "physical_refused_at");
+    cJSON *e;
+    cJSON_ArrayForEach(e, state_section("console_saves")) if ((int)jget_num(e, "rom_id", 0) <= 0) jset_num(e, "miss_at", 0);
+    state_save();
+    state_unlock();
 }
 
 void sync_new_pairing(void) {

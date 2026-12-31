@@ -224,4 +224,18 @@ syncnow
   || fail "a refused create is asked again only after a day"
 grep -q "session complete returned HTTP 403" "$T/daemon.log" && fail "a session was left open"
 
+grep -q "PPSA66666 (Another Game): RomM has no game of it; a pairing with roms.write makes \"Another Game\" a physical game" "$T/daemon.log" \
+  || fail "without roms.write, the log must name each game a new pairing would make"
+
+echo "7. paired again with roms.write: the game is made at once, not a day later"
+admin scopes '{"deny":[]}'
+post /api/pair/start "{\"server_url\":\"$MOCK\"}" >/dev/null
+for _ in $(seq 1 40); do grep -q "paired again with the same RomM" "$T/daemon.log" && break; sleep 0.5; done
+grep -q "paired again with the same RomM" "$T/daemon.log" || fail "the pairing didn't go through"
+syncnow
+ANOTHER=$(rom_named 74 "Another Game")
+[[ "$ANOTHER" -gt 0 && "$(units "$ANOTHER")" == "PPSA66666 ps5-console autosave-ps5-console PPSA66666/sdimg_sce_sdmemory=another-1" ]] \
+  || fail "after the new pairing the game must be made and its save sent: $ANOTHER $(dump 'd["physical_made"]')"
+[[ "$(units 750 | wc -l)" -ge 1 && "$(units "$NEW" | wc -l)" -ge 1 ]] || fail "the pairing again lost what was synced"
+
 echo "OK"
