@@ -1512,9 +1512,26 @@ static int index_name(const cJSON *it, const cJSON *page, int first, void *ctx) 
     return 0;
 }
 
+/* Whether RomM's game is another title's already: recorded for another
+ * installed title, or a game downloaded here with another title id. Two
+ * titles with one name ("Astro" of two regions) never share one game: their
+ * saves would be one slot's. */
+static int rom_taken(int rom_id, const char *title_id) {
+    const cJSON *e;
+    int taken = 0;
+    state_lock();
+    cJSON_ArrayForEach(e, state_section("console_saves"))
+        taken |= (int)jget_num(e, "rom_id", 0) == rom_id && strcasecmp(e->string, title_id) != 0;
+    cJSON_ArrayForEach(e, state_section("roms"))
+        taken |= (int)jget_num(e, "rom_id", 0) == rom_id && jget_str(e, "game_id", "")[0] &&
+                 strcasecmp(jget_str(e, "game_id", ""), title_id) != 0;
+    state_unlock();
+    return taken;
+}
+
 /* RomM's game on the platform with this title id (title_id, a tag or its
- * file's name says it), else of this name: its id, 0 for none, -1 when RomM
- * didn't answer. The platform's games are listed once a sync, and again
+ * file's name says it), else of this name and no other title's: its id, 0
+ * for none, -1 when RomM didn't answer. The platform's games are listed once a sync, and again
  * when fresh (after a create said one is there). */
 static int romm_game_named(scan_ctx *c, int platform, const char *title_id, const char *name, int fresh) {
     char pk[16], key[256], tkey[16], path[256];
@@ -1537,7 +1554,13 @@ static int romm_game_named(scan_ctx *c, int platform, const char *title_id, cons
         cJSON_AddItemToObject(c->romm_names, pk, idx);
     }
     const int by_title = tkey[1] ? (int)jget_num(idx, tkey, 0) : 0;
-    return by_title ? by_title : key[0] ? (int)jget_num(idx, key, 0) : 0;
+    if (by_title) return by_title;
+    const int by_name = key[0] ? (int)jget_num(idx, key, 0) : 0;
+    if (by_name && rom_taken(by_name, title_id)) {
+        LOGI("%s: RomM's rom %d (\"%s\") is another title's: not this one's", title_id, by_name, name);
+        return 0;
+    }
+    return by_name;
 }
 
 /* A physical game for the title on RomM: its id, 0 when RomM wouldn't make
@@ -1560,7 +1583,7 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
         LOGI("made %s a physical game on RomM (rom %d, \"%s\") for its saves", title, id, jget_str(rom, "name", ""));
     } else if (st == 409) {
         id = romm_game_named(c, platform, title_id, title, 1); /* there already, by a name the list has now */
-        if (id == 0) LOGW("RomM has %s already, but not by that name: its saves wait", title);
+        if (id == 0) LOGW("RomM has %s already, as another title's game or by another name: its saves wait", title);
     } else if (st == 401 || st == 403) {
         /* A pairing from before RommPS asked for roms.write. */
         LOGW("this pairing can't add games to RomM (it needs the roms.write scope): pair again to back up the saves of "

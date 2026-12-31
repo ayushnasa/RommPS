@@ -138,6 +138,14 @@ syncnow
 [[ "$(dump 'len(d["physical_made"])')" == 2 && "$(units 750 | wc -l)" == 1 && "$(units "$NEW" | wc -l)" == 1 ]] \
   || fail "a second sync made or sent something again: $(dump 'd["physical_made"]') / $(units 750)"
 
+echo "3b. another title of the same name (another region) never shares that RomM game"
+app PPSA99901 "New Game"
+mkdir -p "$ME/savedata_prospero/PPSA99901"; printf 'other-region' > "$ME/savedata_prospero/PPSA99901/sdimg_sce_sdmemory"
+syncnow
+[[ "$(dump '[s["rom_id"] for s in d["saves"] if s["file_name"].startswith("PPSA99901")]')" == "[]" && "$(units "$NEW" | wc -l)" == 1 ]] \
+  || fail "a second title of the same name must not share the first one's RomM game: $(units "$NEW")"
+grep -q "PPSA99901: RomM's rom $NEW (\"New Game\") is another title's" "$T/daemon.log" || fail "no word on the name taken by another title"
+
 tracked=$(curl -sf "$API/api/tracked" | python3 -c "
 import json,sys
 for p in json.load(sys.stdin)['platforms']:
