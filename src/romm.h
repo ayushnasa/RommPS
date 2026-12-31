@@ -13,9 +13,12 @@
 #define ROMS_LEAN "&with_rom_id_index=false&with_filter_values=false"
 
 /* Scopes requested when pairing. */
+/* roms.user.write: play time, sent as a sync ends. A pairing without it
+ * still syncs everything else. */
 #define ROMM_SCOPES                                                                           \
     "me.read", "platforms.read", "roms.read", "roms.user.read", "firmware.read", "assets.read", \
-        "assets.write", "devices.read", "devices.write", "collections.read", "collections.write"
+        "assets.write", "devices.read", "devices.write", "collections.read", "collections.write", \
+        "roms.user.write"
 
 typedef struct {
     char device_code[128];

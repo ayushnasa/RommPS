@@ -5250,6 +5250,15 @@ static void run_sync(const char *reason, int only_rom, sync_result *res) {
     snprintf(p, sizeof p, "/api/sync/sessions/%d/complete", session_id);
     long cst = 0;
     cJSON_Delete(romm_call("POST", p, done, &cst));
+    if (cst == 403 && ps) {
+        /* RomM takes play time only from a token with roms.user.write, which
+         * pairings before RommPS asked for it lack: the session still ends,
+         * without it. */
+        static int told;
+        if (!told++) LOGW("RomM doesn't take this pairing's play time (it needs the roms.user.write scope): pair again to send it");
+        cJSON_DeleteItemFromObjectCaseSensitive(done, "play_sessions");
+        cJSON_Delete(romm_call("POST", p, done, &cst));
+    }
     cJSON_Delete(done);
     if (cst != 200) LOGW("session complete returned HTTP %ld", cst);
 

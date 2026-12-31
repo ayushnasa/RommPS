@@ -115,6 +115,7 @@ DB = {
     "device_name": None,  # what the client last renamed its device to
     "max_upload": 0,  # bytes a save or state upload may be, 0 for no limit (RomM's is 512 MB)
     "refused_uploads": 0,  # uploads turned away for it
+    "denied_scopes": [],  # what the token may not do: a pairing from before RommPS asked for it
     "next_id": 100,
 }
 TOKEN = os.environ.get("MOCK_TOKEN", "rmm_" + "a" * 64)  # another token: another server
@@ -413,6 +414,9 @@ class H(BaseHTTPRequestHandler):
                 DB["user_id"] = b.get("user_id", 1)
                 DB["device_user_id"] = b.get("device_user_id", 1)
                 DB["device_gone"] = bool(b.get("device_gone"))
+                return self.reply(200, {})
+            if p == "/_admin/scopes" and method == "POST":  # {"deny": ["roms.write", "roms.user.write"]}
+                DB["denied_scopes"] = self.json_body().get("deny", [])
                 return self.reply(200, {})
             if p == "/_admin/slow" and method == "POST":  # answers to paths starting with "path" wait "seconds" first
                 SLOW.update(self.json_body())
@@ -720,7 +724,11 @@ class H(BaseHTTPRequestHandler):
             if p == "/api/sync/negotiate":
                 return self.negotiate(self.json_body())
             if len(parts) == 5 and parts[:3] == ["api", "sync", "sessions"] and parts[4] == "complete":
-                DB["sessions"][parts[3]]["complete"] = self.json_body()
+                b = self.json_body()
+                if b.get("play_sessions") and "roms.user.write" in DB["denied_scopes"]:  # as RomM 5.5 does
+                    DB["sessions"][parts[3]]["refused"] = DB["sessions"][parts[3]].get("refused", 0) + 1
+                    return self.reply(403, {"detail": "Forbidden"})
+                DB["sessions"][parts[3]]["complete"] = b
                 return self.reply(200, {"session": DB["sessions"][parts[3]]})
             if p == "/api/saves" and method == "POST":
                 name, content = self.multipart_file("saveFile")
