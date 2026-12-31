@@ -79,9 +79,19 @@ This is worse:
 
 Not recommended.
 
-## Open questions for Ayush
+## Decisions (1 Jan 2027)
 
-1. Fix QuestarrNG first (a + b, small changes in its server), or accept the password/JWT fallback?
-2. Does auto-search run in QuestarrNG now? If not, a request waits until it is turned on (or until (a) adds "search now").
-3. Which account should RommPS use in QuestarrNG: a separate account for RommPS, or Ayush's own (its key, 90-day expiry)?
-4. Is the web UI enough for v1, or is the PS5 app page needed from the start?
+1. **QuestarrNG is fixed first:** (a) platform and "search now" on the
+   integration request, (b) import routing by `targetPlatformId`, and (c) if
+   small, progress on the integration library route. This is done in a
+   separate QuestarrNG fork, not here. There is no password/JWT fallback.
+   The RommPS side stays design-only until (a) exists.
+2. **Auto-search is on** in Ayush's QuestarrNG (`autoSearchEnabled: true`,
+   every 6 h). "Search now" in (a) is still wanted, so a request does not
+   wait up to 6 h.
+3. **Account:** Ayush's own account, with one API key only for RommPS and a
+   365-day expiry. A separate account would have its own library and
+   settings, because QuestarrNG keeps settings per user. RommPS warns about
+   14 days before the key expires, if the expiry can be read (QuestarrNG
+   stores `expiresAt` per key; to check: is it readable with the key itself?).
+4. **Web UI first.** The PS5 app page comes later.
