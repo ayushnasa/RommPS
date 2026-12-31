@@ -28,6 +28,7 @@ jobs:
       - run: make host tools
       - run: make unit
       - run: tests/installed_saves_e2e.sh
+      - run: tests/direct_install_e2e.sh
       - run: tests/psgames_e2e.sh
       - run: tests/e2e.sh
       - run: tests/update_e2e.sh
