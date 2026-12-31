@@ -146,6 +146,25 @@ syncnow
   || fail "a second title of the same name must not share the first one's RomM game: $(units "$NEW")"
 grep -q "PPSA99901: RomM's rom $NEW (\"New Game\") is another title's" "$T/daemon.log" || fail "no word on the name taken by another title"
 
+echo "3c. never onto a game downloaded here: not by its name, not by a zip of another title's folder"
+app PPSA01399 "Astro"                      # another region of the Astro downloaded here (PPSA01325)
+mkdir -p "$ME/savedata_prospero/PPSA01399"; printf 'eu-save' > "$ME/savedata_prospero/PPSA01399/sdimg_sce_sdmemory"
+admin rom '{"id":763,"platform_id":74,"name":"Region Game","fs_name":"Region Game PPSA70001.pkg"}'
+app PPSA70002 "Region Game"                # RomM's "Region Game" is another title id's (PPSA70001)
+mkdir -p "$ME/savedata_prospero/PPSA70002"; printf 'region-2' > "$ME/savedata_prospero/PPSA70002/sdimg_sce_sdmemory"
+syncnow
+[[ "$(units 740 | wc -l)" == 1 && "$(dump '[s["rom_id"] for s in d["saves"] if s["file_name"].startswith("PPSA01399")]')" == "[]" ]] \
+  || fail "another region's save must never go up as the downloaded game's: $(units 740)"
+[[ -z "$(units 763)" ]] || fail "a RomM game with another title id in its file name must not take the save: $(units 763)"
+REGION=$(dump '[r for r in d["physical_made"]].count("Region Game")')
+[[ "$REGION" == 1 ]] || fail "the other title id's game gets a physical game of its own: $(dump 'd["physical_made"]')"
+grep -q "PPSA70002: RomM's rom 763 (\"Region Game\") is PPSA70001, another title" "$T/daemon.log" || fail "no word on the other title id"
+sleep 1.1
+theirs 740 PPSA01325 "$(zip_b64 PPSA01399/sdimg_sce_sdmemory=eu-from-another-console)"
+syncnow
+[[ "$(cat "$ME/savedata_prospero/PPSA01325/sdimg_sce_sdmemory")" == PPSA01325-1 && ! -e "$ME/savedata_prospero/PPSA01325/PPSA01399" ]] \
+  || fail "a zip of another title's save data was put on the downloaded game: $(find "$ME/savedata_prospero/PPSA01325")"
+
 tracked=$(curl -sf "$API/api/tracked" | python3 -c "
 import json,sys
 for p in json.load(sys.stdin)['platforms']:
@@ -194,14 +213,14 @@ sleep 62
 rm "$T/data/foreground"
 for _ in $(seq 1 40); do grep -q "game PPSA22222 closed" "$T/daemon.log" && break; sleep 0.5; done
 syncnow
-[[ "$(dump 'len(d["physical_made"])')" == 2 ]] || fail "a game was made without roms.write"
+[[ "$(dump 'len(d["physical_made"])')" == 3 ]] || fail "a game was made without roms.write"
 [[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 ]] || fail "the missing scope must be said once: $(grep -c "needs the roms.write scope" "$T/daemon.log")"
 [[ "$(units "$NEW" | tail -1)" == *"=PPSA22222-2" ]] || fail "the other games must still sync: $(units "$NEW")"
 grep -q "needs the roms.user.write scope" "$T/daemon.log" || fail "no word on the play time RomM refused"
 [[ "$(dump 'sum(1 for s in d["sessions"].values() if s.get("refused") and "complete" in s and "play_sessions" not in s["complete"])')" -ge 1 ]] \
   || fail "the session must still complete without its play time: $(dump 'd["sessions"]')"
 syncnow
-[[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 && "$(dump 'len(d["physical_made"])')" == 2 ]] \
+[[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 && "$(dump 'len(d["physical_made"])')" == 3 ]] \
   || fail "a refused create is asked again only after a day"
 grep -q "session complete returned HTTP 403" "$T/daemon.log" && fail "a session was left open"
 

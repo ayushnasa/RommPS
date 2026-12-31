@@ -105,8 +105,10 @@ static const char *const EMULATOR_DIRS[] = {NULL};
  * the one running now; they refuse to run together. Both leave the ELF loader
  * on 9021 to us. Autostart is set up in both HENs' folders, so RomM Sync
  * starts with either, and switching HENs never brings back an old copy. */
-static const char *const ETAHEN_ALSO[] = {"/data/OnionHEN/payloads", NULL};
-static const char *const ONIONHEN_ALSO[] = {"/data/etaHEN/payloads", NULL};
+/* nexHEN's folder is one of them too, kept current wherever it is there
+ * (a console moved from etaHEN to nexHEN often keeps /data/etaHEN). */
+static const char *const ETAHEN_ALSO[] = {"/data/OnionHEN/payloads", "/data/nexHEN/payloads", NULL};
+static const char *const ONIONHEN_ALSO[] = {"/data/etaHEN/payloads", "/data/nexHEN/payloads", NULL};
 /* nexHEN starts the payloads in /data/nexHEN/payloads that its payloads.ini
  * names, a line each: "romm-sync.elf?autoload". The copy there is kept
  * current like the others; the line is nexHEN's file, and the user's to add. */

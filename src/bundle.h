@@ -85,6 +85,10 @@ typedef struct {
     int n, cap;
     time_t mtime;
     int64_t size;
+    /* ps4: the console's own save data, which is only ever its own title
+     * id's: a zip of another title's folder is never put in place (set
+     * after bundle_open). */
+    int own_id_only;
 } bundle;
 
 int bundle_supported(const char *layout);

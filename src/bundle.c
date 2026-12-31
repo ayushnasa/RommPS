@@ -867,7 +867,7 @@ static int place_unpacked(bundle *b, const char *tmp) {
             }
         }
         if (d) closedir(d);
-        if (!exact && titles && entries == 1 && foreign == 1) str_copy(src, sizeof src, only);
+        if (!exact && titles && entries == 1 && foreign == 1 && !b->own_id_only) str_copy(src, sizeof src, only);
         else if (!exact && (foreign || (!titles && entries == 1 && dirs == 1))) return -2;
         if (game_in_base(b->base)) return b->dir[0] ? put_over(b, src) : -1;
         return put_folder(src, b->dir);
