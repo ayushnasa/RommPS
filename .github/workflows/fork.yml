@@ -1,0 +1,77 @@
+# Fork only (ayushnasa/RommPS, never upstream): the host tests and the PS5
+# payload of a branch here, the payload kept as a workflow artifact. It never
+# makes a release: the payload's update check reads this fork's releases
+# (tools/fork-build.sh), and a release here would be offered to the console.
+name: Fork build
+
+on:
+  push:
+    branches: ["feature/**", "fork/**"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Baked into the payload: a pre-release, e.g. 1.5.2-an.1"
+        type: string
+        default: "1.5.2-an.1"
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    if: github.repository == 'ayushnasa/RommPS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev zlib1g-dev
+      - run: make host tools
+      - run: make unit
+      - run: tests/installed_saves_e2e.sh
+      - run: tests/psgames_e2e.sh
+      - run: tests/e2e.sh
+      - run: tests/update_e2e.sh
+      - run: tests/autostart.sh
+      - run: tests/ps2_e2e.sh
+      - run: tests/link_e2e.sh
+      - run: tests/neogeo_e2e.sh
+      - run: tests/favorites_e2e.sh
+      - run: tests/launch_e2e.sh
+      - run: tests/users_e2e.sh
+      - run: tests/users_ask_e2e.sh
+      - run: tests/users_setup_e2e.sh
+      - run: tests/users_switch_e2e.sh
+      - run: tests/dolphin_mount_e2e.sh
+      - run: tests/users_share_e2e.sh
+
+  ps5:
+    if: github.repository == 'ayushnasa/RommPS'
+    needs: host
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the build id in the log is git describe's
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: platform/ps5/docker
+          tags: romm-sync-ps5sdk:v0.43-crt1442
+          load: true
+          cache-from: type=gha,scope=ps5
+          cache-to: type=gha,mode=max,scope=ps5,ignore-error=true
+      - name: Build
+        env:
+          VERSION: ${{ inputs.version || '1.5.2-an.1' }}
+        run: |
+          tools/fork-build.sh "$VERSION"
+          mkdir dist
+          cp build/ps5/romm-sync.elf dist/
+          (cd dist && sha256sum romm-sync.elf > romm-sync.elf.sha256)
+          echo "$VERSION $(git rev-parse HEAD)" > dist/BUILD.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romm-sync-ps5-${{ github.sha }}
+          path: dist/
+          retention-days: 30
