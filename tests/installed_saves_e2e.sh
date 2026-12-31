@@ -127,6 +127,13 @@ syncnow
 [[ "$(dump 'len(d["physical_made"])')" == 2 && "$(units 750 | wc -l)" == 1 && "$(units "$NEW" | wc -l)" == 1 ]] \
   || fail "a second sync made or sent something again: $(dump 'd["physical_made"]') / $(units 750)"
 
+tracked=$(curl -sf "$API/api/tracked" | python3 -c "
+import json,sys
+for p in json.load(sys.stdin)['platforms']:
+    for g in p['games']:
+        if g['rom_id'] == $NEW: print(p['platform'], g['name'], g.get('backup_only'), g['files'][0]['status'])")
+[[ "$tracked" == "ps5 New Game True synced" ]] || fail "the list of what's synced must show an installed game's save as backed up: $tracked"
+
 echo "4. nothing goes up while the game is open; it does once it's closed"
 echo PPSA11386 > "$T/data/alive"
 sleep 1.1; printf 'PPSA11386-2' > "$ME/savedata_prospero/PPSA11386/sdimg_sce_sdmemory"

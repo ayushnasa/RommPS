@@ -1117,9 +1117,8 @@ int gameid_ps_app_name(const char *app_dir, char *out, size_t n) {
     const char *base = path_basename(app_dir);
     const size_t at = (size_t)(base - app_dir);
     meta[0] = 0;
-    /* <somewhere>/app/<id> has its metadata in <somewhere>/appmeta/<id>. */
-    if (at >= 5 && at + 8 + strlen(base) < sizeof meta && !strncmp(app_dir + at - 5, "/app/", 5))
-        snprintf(meta, sizeof meta, "%.*smeta/%s", (int)(at - 1), app_dir, base);
+    /* <apps>/<id> has its metadata in <apps>meta/<id>: /user/app, /user/appmeta. */
+    if (at >= 2 && at + 8 + strlen(base) < sizeof meta) snprintf(meta, sizeof meta, "%.*smeta/%s", (int)(at - 1), app_dir, base);
     const char *dirs[] = {meta, app_dir};
     for (size_t i = 0; i < 2; i++) {
         if (!dirs[i][0]) continue;

@@ -1619,6 +1619,8 @@ static int console_save_game(scan_ctx *c, const profile_map *m, const char *titl
     e = state_entry_ensure("console_saves", title_id);
     jset_num(e, "rom_id", id);
     jset_str(e, "name", name);
+    jset_str(e, "profile", m->profile_id); /* for the list of what's synced (sync_tracked) */
+    jset_str(e, "platform_dir", m->platform_dir);
     jset_num(e, "seen_at", (double)now);
     if (id > 0) cJSON_DeleteItemFromObjectCaseSensitive(e, "miss_at");
     else jset_num(e, "miss_at", (double)now);
@@ -6298,16 +6300,22 @@ done:
 }
 
 /* One tracked file for sync_tracked. */
-static void tracked_file(cJSON *games, const cJSON *roms, const profile_map *maps, int nmaps, const char *kind,
-                         const cJSON *e, const cJSON *conflicts) {
+static void tracked_file(cJSON *games, const cJSON *roms, const cJSON *installed, const profile_map *maps, int nmaps,
+                         const char *kind, const cJSON *e, const cJSON *conflicts) {
     int rom_id = (int)jget_num(e, "rom_id", 0);
     /* The game's record, one whose file is here first. */
     const cJSON *game = NULL, *g;
-    int here = 0;
+    int here = 0, backup_only = 0;
     cJSON_ArrayForEach(g, roms) if ((int)jget_num(g, "rom_id", -1) == rom_id && rom_id) {
         const int exists = file_exists(g->string) || dir_exists(g->string);
         if (!game || (exists && !here)) game = g;
         here |= exists;
+    }
+    /* Else an installed game whose saves are backed up (scan_installed_saves). */
+    cJSON_ArrayForEach(g, installed) if (!game && rom_id && (int)jget_num(g, "rom_id", -1) == rom_id) {
+        game = g;
+        backup_only = 1;
+        here = detect_app_installed(g->string);
     }
     const char *platform = game ? jget_str(game, "platform_dir", "") : "";
     const char *profile = game ? jget_str(game, "profile", "") : "";
@@ -6328,6 +6336,7 @@ static void tracked_file(cJSON *games, const cJSON *roms, const profile_map *map
         cJSON_AddStringToObject(entry, "name", game ? jget_str(game, "name", "") : "");
         cJSON_AddStringToObject(entry, "platform", platform);
         cJSON_AddStringToObject(entry, "emulator", emulator);
+        if (backup_only) cJSON_AddBoolToObject(entry, "backup_only", 1);
         cJSON_AddArrayToObject(entry, "files");
     }
     const char *path = e->string;
@@ -6372,12 +6381,12 @@ cJSON *sync_tracked(int only_rom) {
     config_unlock();
     cJSON *games = cJSON_CreateObject();
     state_lock();
-    const cJSON *roms = state_section("roms"), *conflicts = state_section("conflicts"), *e;
+    const cJSON *roms = state_section("roms"), *installed = state_section("console_saves"), *conflicts = state_section("conflicts"), *e;
     static const char *const kinds[][2] = {{"saves", "save"}, {"states", "state"}};
     for (int k = 0; k < 2; k++)
         cJSON_ArrayForEach(e, state_section(kinds[k][0])) {
             if (only_rom && (int)jget_num(e, "rom_id", 0) != only_rom) continue;
-            tracked_file(games, roms, maps, nmaps, kinds[k][1], e, conflicts);
+            tracked_file(games, roms, installed, maps, nmaps, kinds[k][1], e, conflicts);
         }
     state_unlock();
     profiles_free(maps);

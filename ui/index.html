@@ -1641,7 +1641,8 @@ function loadTracked() {
       var files = p.games.reduce(function (n, g) { return n + g.files.length; }, 0);
       return '<details class="tplat"><summary><b>' + esc(systemName(p.platform) || "Other") + '</b> <small class="muted">' + p.games.length + " game" + (p.games.length === 1 ? "" : "s") + ", " + files + " file" + (files === 1 ? "" : "s") + "</small></summary>" +
         p.games.map(function (g) {
-          return '<div class="tgame"><b>' + esc(g.name || ("Game " + g.rom_id)) + "</b>" + (g.emulator ? ' <small class="muted">' + esc(g.emulator) + "</small>" : "") + trackedFiles(g.files) + "</div>";
+          return '<div class="tgame"><b>' + esc(g.name || ("Game " + g.rom_id)) + "</b>" + (g.emulator ? ' <small class="muted">' + esc(g.emulator) + "</small>" : "") +
+            (g.backup_only ? " " + pill("Backed up only", "off") : "") + trackedFiles(g.files) + "</div>";
         }).join("") + "</details>";
     }).join("") || '<p class="muted">Nothing tracked yet.</p>';
   }).catch(function () {});
