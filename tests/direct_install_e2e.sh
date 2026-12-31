@@ -96,7 +96,7 @@ grep -q "handed to the console's installer from RomM (direct install, 80.0 GB)" 
 echo "5. its saves sync like any of the console's games"
 mkdir -p "$ME/savedata_prospero/PPSA60002"; printf 'big-1' > "$ME/savedata_prospero/PPSA60002/sdimg_sce_sdmemory"
 syncnow
-[[ "$(dump '[s["file_name"].split(" [")[0] for s in d["saves"] if s["rom_id"] == 802]')" == "['PPSA60002.zip']" ]] || fail "its save didn't go up: $(dump 'd["saves"]')"
+[[ "$(dump '[s["file_name"].split(" [")[0] for s in d["saves"] if s["rom_id"] == 802]')" == "['PPSA60002']" ]] || fail "its save didn't go up: $(dump 'd["saves"]')"
 
 echo "6. once the console's copy is whole and left alone, it's an installed game like any other"
 mkdir -p "$T/apps/PPSA60002"; truncate -s $((40 * GB)) "$T/apps/PPSA60002/app.pkg"; touch -d '1 hour ago' "$T/apps/PPSA60002/app.pkg"
