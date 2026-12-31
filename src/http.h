@@ -50,6 +50,11 @@ int http_client_cert_info(char *info, size_t n);
  * over the client certificate: it wants one, or won't take this one. */
 int http_client_cert_refused(const char *url, char *msg, size_t n);
 
+/* The HTTP status a GET of url gets with no sign-in and no client
+ * certificate, as another program fetching it would (the console's
+ * installer): the first byte asked for, and no more read. 0: no answer. */
+long http_probe(const char *url);
+
 /* 1 if url's TLS certificate fails verification (self-signed, private CA). */
 int http_tls_untrusted(const char *url);
 

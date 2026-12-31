@@ -117,6 +117,8 @@ DB = {
     "refused_uploads": 0,  # uploads turned away for it
     "denied_scopes": [],  # what the token may not do: a pairing from before RommPS asked for it
     "physical_made": [],  # names of the physical games made through the API
+    "open_downloads": False,  # DISABLE_DOWNLOAD_ENDPOINT_AUTH: a game's file to anyone, no sign-in
+    "open_fetches": 0,  # those asked for without a sign-in
     "next_id": 100,
 }
 TOKEN = os.environ.get("MOCK_TOKEN", "rmm_" + "a" * 64)  # another token: another server
@@ -161,7 +163,7 @@ def rom_public(r):
                 "md5_hash": hashlib.md5(b"".join(f["content"] for f in r["files"])).hexdigest(),
                 "path_cover_small": cover, "path_cover_large": large}
     content = ("ROM:" + r["fs_name"]).encode()
-    return {**r, "fs_name_no_ext": stem, "fs_path": fs_path, "fs_size_bytes": len(content), "platform_slug": p["slug"],
+    return {**r, "fs_name_no_ext": stem, "fs_path": fs_path, "fs_size_bytes": r.get("size", len(content)), "platform_slug": p["slug"],
             "platform_fs_slug": p["fs_slug"], "platform_display_name": p["name"], "has_multiple_files": False, "files": [],
             "md5_hash": hashlib.md5(content).hexdigest(),
             # Like RomM's: the cover's path carries a stamp that changes with it.
@@ -416,6 +418,9 @@ class H(BaseHTTPRequestHandler):
                 DB["device_user_id"] = b.get("device_user_id", 1)
                 DB["device_gone"] = bool(b.get("device_gone"))
                 return self.reply(200, {})
+            if p == "/_admin/open_downloads" and method == "POST":
+                DB["open_downloads"] = bool(self.json_body().get("on", True))
+                return self.reply(200, {})
             if p == "/_admin/scopes" and method == "POST":  # {"deny": ["roms.write", "roms.user.write"]}
                 DB["denied_scopes"] = self.json_body().get("deny", [])
                 return self.reply(200, {})
@@ -550,12 +555,16 @@ class H(BaseHTTPRequestHandler):
                                         "states": [save_public(s) for s in DB["states"].values()],
                                         "sessions": DB["sessions"],
                                         "asset_hits": DB["asset_hits"], "device_name": DB["device_name"], "pairings": len(DB["pending"]),
-                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"],
+                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"], "open_fetches": DB["open_fetches"],
                                         "collection_fails": DB["collection_fails"],
                                         "cards": [{"name": c["name"], "emulator": c["emulator"], "versions": len(c["versions"]),
                                                    "latest": card_latest(c), "latest_md5": card_latest_md5(c)}
                                                   for c in DB["cards"].values()]})
-            if not self.authed():
+            open_file = DB["open_downloads"] and len(parts) == 5 and parts[:2] == ["api", "roms"] and parts[3] == "content" \
+                and not self.headers.get("Authorization")
+            if open_file:
+                DB["open_fetches"] += 1
+            elif not self.authed():
                 return
             dev = qs("device_id")
             # everything below needs the token

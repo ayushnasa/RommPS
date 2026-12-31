@@ -481,7 +481,9 @@ int plat_install_package(const char *path, const char *name, char *err, size_t e
      * (0x80b2150f here), and fetches the same file from us without a word.
      * The path is the second try, and the address's answer the one reported. */
     char url[128];
-    const char *from[2] = {web_offer_file(path, url, sizeof url) == 0 ? url : NULL, path};
+    /* A web address (a direct install, from RomM) the installer fetches itself. */
+    const int web = !strncmp(path, "http://", 7) || !strncmp(path, "https://", 8);
+    const char *from[2] = {!web && web_offer_file(path, url, sizeof url) == 0 ? url : NULL, path};
     pthread_mutex_lock(&lock);
     int rc = sceAppInstUtilInitialize(), first = 0;
     for (int i = 0; !rc && i < 2; i++) {

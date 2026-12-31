@@ -1446,7 +1446,32 @@ function romButton(g) {
   if (j) return "<button disabled>" + jobLabel(j) + "</button>";
   if (g.installed) return playButton(g) + '<button class="icon" data-hist="' + g.id + '" title="History" aria-label="History">' + CLOCK_ICON + '</button> <button class="danger" data-del="' + g.id + '">Remove</button>';
   if (g.archived) return '<button data-archived="' + g.id + '">Archived</button>';
-  return '<button class="primary" data-dl="' + g.id + '" data-name="' + esc(g.name || "") + '" data-cover="' + esc(g.cover || "") + '">Download</button>';
+  var attrs = 'data-name="' + esc(g.name || "") + '" data-cover="' + esc(g.cover || "") + '"';
+  return '<button class="primary" data-dl="' + g.id + '" ' + attrs + (g.package ? " data-pkg=1" : "") + ">Download</button>" +
+    (g.package ? ' <button class="icon" data-instopts="' + g.id + '" ' + attrs + ' title="Install options" aria-label="Install options">\u2026</button>' : "");
+}
+// A package game: downloaded, then installed (the usual way: twice its size on
+// the drive for a while), or installed by the console straight from RomM. The
+// choice is always the user's; short of space, they're asked.
+function queueDownload(b) {
+  return api("POST", "/api/download", { rom_id: +b.dataset.dl, name: b.dataset.name || "", cover: b.dataset.cover || "" }).then(function () { b.disabled = true; b.textContent = "Queued"; pollLibraryDownloads(); }).catch(function (e) {
+    if (/archived/i.test(e.message)) notice("Can't download", e.message); else toast(e.message, 1);
+  });
+}
+function installChoice(id, name, cover, c, warn) {
+  state.inst = { id: id, name: name, cover: cover };
+  $("histTitle").textContent = "Install " + name;
+  $("histBody").innerHTML = (warn ? '<p class="warn">' + esc(warn) + "</p>" : "") +
+    "<p><b>Download, then install</b>: the usual way. Needs " + fmtSize(c.need) + " while it installs (the package, then the installed copy).</p>" +
+    "<p><b>Direct install</b>: the " + esc(HERE) + " downloads it from RomM itself and shows it in its own downloads. Needs " + fmtSize(c.need_direct) +
+    ". RomM has to hand out downloads without a sign-in.</p>" +
+    '<p class="muted">Free now: ' + (c.free >= 0 ? fmtSize(c.free) : "unknown") + "</p>" +
+    '<div class="row"><button class="primary" data-inst="dl">Download, then install</button><button data-inst="direct">Direct install</button></div>';
+  $("modal").classList.add("on");
+  $("histBody").querySelector("button").focus();
+}
+function installDirect(id) {
+  return api("POST", "/api/install/direct", { rom_id: id }).then(function () { toast("The " + HERE + " is downloading it from RomM: see its downloads"); loadRoms(); });
 }
 // A message in the modal: why a game can't be downloaded.
 function notice(title, text) {
@@ -1557,9 +1582,14 @@ $("search").onkeydown = function (e) { if (e.key === "Enter") loadRoms(); };
 $("more").onclick = function () { loadRoms(true); };
 $("roms").onclick = function (ev) {
   var b = ev.target.closest("button"); if (!b) return;
-  if (b.dataset.dl) api("POST", "/api/download", { rom_id: +b.dataset.dl, name: b.dataset.name || "", cover: b.dataset.cover || "" }).then(function () { b.disabled = true; b.textContent = "Queued"; pollLibraryDownloads(); }).catch(function (e) {
-    if (/archived/i.test(e.message)) notice("Can't download", e.message); else toast(e.message, 1);
-  });
+  if (b.dataset.dl && !b.dataset.pkg) queueDownload(b);
+  if (b.dataset.dl && b.dataset.pkg) api("GET", "/api/install/check?rom_id=" + b.dataset.dl).then(function (c) {
+    if (c.enough) return queueDownload(b);
+    installChoice(+b.dataset.dl, b.dataset.name, b.dataset.cover, c, "Not enough free space to download it first: it needs " + fmtSize(c.need) + ", and " + fmtSize(c.free) + " is free.");
+  }, function () { return queueDownload(b); }); // one that can't install directly downloads as ever
+  if (b.dataset.instopts) api("GET", "/api/install/check?rom_id=" + b.dataset.instopts).then(function (c) {
+    installChoice(+b.dataset.instopts, b.dataset.name, b.dataset.cover, c, "");
+  }).catch(function (e) { notice("Install options", "Only Download, then install: " + e.message + "."); });
   if (b.dataset.play) play(b);
   if (b.dataset.archived) notice("Can't download", ARCHIVED);
   if (b.dataset.fav) {
@@ -1596,6 +1626,14 @@ function showHistory(romId) {
 }
 $("histClose").onclick = function () { $("modal").classList.remove("on"); };
 $("histBody").onclick = function (ev) {
+  var ib = ev.target.closest("button[data-inst]"), t = state.inst;
+  if (ib && t) {
+    ib.disabled = true;
+    var done = function () { $("modal").classList.remove("on"); }, failed = function (e) { ib.disabled = false; toast(e.message, 1); };
+    if (ib.dataset.inst === "direct") installDirect(t.id).then(done, failed);
+    else api("POST", "/api/download", { rom_id: t.id, name: t.name || "", cover: t.cover || "" }).then(function () { done(); pollLibraryDownloads(); }, failed);
+    return;
+  }
   var b = ev.target.closest("button[data-restore-id]"); if (!b) return;
   var kind = b.dataset.restoreKind;
   if (!confirm(kind === "save" ? "Replace the save on this " + HERE + " with this version? The current one is backed up, and this version becomes the latest on RomM." : "Restore this save state? The current file is backed up.")) return;

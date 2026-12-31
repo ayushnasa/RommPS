@@ -1774,6 +1774,20 @@ static void route(request *r) {
         else send_ok(fd);
         return;
     }
+    if (is_get && !strcmp(r->path, "/api/install/check")) { /* ?rom_id: the space a package game needs, both ways */
+        cJSON *o = library_install_check(qint(r, "rom_id", 0), err, sizeof err);
+        if (o) send_json(fd, 200, o);
+        else send_error(fd, 400, err);
+        return;
+    }
+    if (is_post && !strcmp(r->path, "/api/install/direct")) { /* {"rom_id"}: the console downloads it from RomM itself */
+        cJSON *j = body_json(r);
+        const int rc = library_install_direct((int)jget_num(j, "rom_id", 0), err, sizeof err);
+        cJSON_Delete(j);
+        if (rc) send_error(fd, 400, err);
+        else send_ok(fd);
+        return;
+    }
     if (is_post && !strcmp(r->path, "/api/install")) {
         cJSON *j = body_json(r);
         const int rc = library_install_rom((int)jget_num(j, "rom_id", 0), err, sizeof err);

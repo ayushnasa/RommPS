@@ -654,6 +654,26 @@ int http_tls_untrusted(const char *url) {
     return rc == CURLE_PEER_FAILED_VERIFICATION;
 }
 
+static size_t probe_write(char *p, size_t size, size_t n, void *ud) {
+    (void)p, (void)size, (void)n, (void)ud;
+    return 0; /* the answer's status is all that's wanted: stopped at the first bytes */
+}
+
+long http_probe(const char *url) {
+    struct curl_slist *hdrs = NULL;
+    CURL *c = easy_new(url, &hdrs, NULL, g_tls_verify, 0, NULL);
+    if (!c) return 0;
+    curl_easy_setopt(c, CURLOPT_RANGE, "0-0");
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, probe_write);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 30L);
+    curl_easy_perform(c);
+    long code = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(hdrs);
+    handle_give(c);
+    return code;
+}
+
 int http_upload_file(const char *method, const char *url, const char *auth, const char *field,
                      const char *file_path, const char *upload_name, http_resp *out) {
     int probe;

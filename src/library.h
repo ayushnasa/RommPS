@@ -79,6 +79,15 @@ int library_delete_rom(int rom_id, char *err, int en);
 /* A package already on the console (one of the console's own games), handed
  * to its installer again. 0, or -1 with err set. */
 int library_install_rom(int rom_id, char *err, int en);
+/* Direct install: RomM's web address of a game kept as one .pkg handed to
+ * the console's installer, which downloads it itself, so the drive needs it
+ * once, not twice; an empty file of its name is its record here. 0, or -1
+ * with err set (also when RomM wants a sign-in for downloads). */
+int library_install_direct(int rom_id, char *err, int en);
+/* Before a package game is downloaded: {size, free, need, need_direct,
+ * enough, direct}, the bytes it needs the usual way (download, then the
+ * installed copy) and directly. NULL with err when it can't install directly. */
+cJSON *library_install_check(int rom_id, char *err, int en);
 
 /* Packages the console has finished installing are deleted (an empty file of
  * the name stays as the game's record), and games since uninstalled on the

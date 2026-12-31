@@ -154,7 +154,8 @@ void plat_app_version(char *out, size_t n);
  * the console's installer, named as its downloads list will show it. 0 once
  * the console took it: it installs in the background from then on, and the
  * file has to stay until it's done. -1 with why in err, also where there's
- * no installer to hand it to (anything but the PS5).
+ * no installer to hand it to (anything but the PS5). path may also be a web
+ * address (http://, https://) the installer fetches the package from itself.
  * Host: adds the path to <data>/installs, or fails with what <data>/install_fail says. */
 int plat_install_package(const char *path, const char *name, char *err, size_t en);
 

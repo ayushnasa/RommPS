@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1083,6 +1084,9 @@ static int install_packages(job *j, const char *game, const char *name, char *er
     int n = 0, rc = 0;
     if (!pkgs) return 0;
     packages_in(game, 0, pkgs, &n);
+    for (int i = 0; i < n;) /* an empty one is an installed game's record, no package */
+        if (file_size(pkgs[i]) <= 0) memmove(pkgs[i], pkgs[--n], sizeof *pkgs);
+        else i++;
     qsort(pkgs, (size_t)n, sizeof *pkgs, by_name);
     /* The console's installer throws out the copy it has before it reads the
      * new one, and when it then turns the new one down the user has neither. */
@@ -1313,15 +1317,17 @@ static int package_here(int rom_id, char *path, size_t pn, int *app) {
  * a game: a folder of packages (a game and its update) keeps them. */
 #define INSTALL_QUIET_SEC 20
 #define INSTALL_STALE_SEC 1800
+#define DIRECT_QUIET_SEC 600 /* a direct install's copy, unwritten this long, is done */
 void library_settle_installs(void) {
-    typedef struct { char path[PATH_MAX_LEN], id[16]; int stand_in; } sent;
+    typedef struct { char path[PATH_MAX_LEN], id[16]; int stand_in, direct; int64_t size; } sent;
     sent *all = NULL;
     int n = 0, cap = 0, changed = 0;
     const cJSON *e;
     state_lock();
     cJSON_ArrayForEach(e, state_section("roms")) {
         const int stand_in = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(e, "installed_app"));
-        if (!stand_in && jget_num(e, "install_sent", 0) <= 0) continue;
+        const int direct = !stand_in && jget_num(e, "direct_sent", 0) > 0;
+        if (!stand_in && !direct && jget_num(e, "install_sent", 0) <= 0) continue;
         if (n == cap) {
             sent *grown = realloc(all, sizeof *all * (size_t)(cap ? cap * 2 : 8));
             if (!grown) break;
@@ -1330,6 +1336,8 @@ void library_settle_installs(void) {
         }
         str_copy(all[n].path, sizeof all[n].path, e->string);
         str_copy(all[n].id, sizeof all[n].id, jget_str(e, "game_id", ""));
+        all[n].direct = direct;
+        all[n].size = (int64_t)jget_num(e, "pkg_size", 0);
         all[n++].stand_in = stand_in;
     }
     state_unlock();
@@ -1341,6 +1349,24 @@ void library_settle_installs(void) {
             if (file_size(s->path) == 0) remove_file(s->path);
             state_lock();
             cJSON_DeleteItemFromObjectCaseSensitive(state_section("roms"), s->path);
+            state_unlock();
+            changed++;
+            continue;
+        }
+        if (s->direct) {
+            /* Installed straight from RomM: its record is a stand-in once the
+             * console's copy is whole and has been left alone a while. */
+            time_t written = 0;
+            const int64_t have = s->id[0] ? detect_app_package(s->id, &written) : -1;
+            if (have <= 0 || (s->size > 0 && have < s->size) || time(NULL) - written < DIRECT_QUIET_SEC) continue;
+            LOGI("%s is installed (%s), straight from RomM", path_basename(s->path), s->id);
+            state_lock();
+            cJSON *r = state_entry("roms", s->path);
+            if (r) {
+                cJSON_DeleteItemFromObjectCaseSensitive(r, "direct_sent");
+                cJSON_DeleteItemFromObjectCaseSensitive(r, "installed_app");
+                cJSON_AddBoolToObject(r, "installed_app", 1);
+            }
             state_unlock();
             changed++;
             continue;
@@ -1387,13 +1413,172 @@ int library_install_rom(int rom_id, char *err, int en) {
     state_lock();
     str_copy(name, sizeof name, jget_str(state_entry("roms", game), "name", ""));
     const int stand_in = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(state_entry("roms", game), "installed_app"));
+    const int direct = jget_num(state_entry("roms", game), "direct_sent", 0) > 0;
     state_unlock();
     if (stand_in) {
         snprintf(err, (size_t)en, "it's installed already");
         return -1;
     }
+    if (direct) {
+        snprintf(err, (size_t)en, "the console is installing it from RomM: see its downloads");
+        return -1;
+    }
     if (!name[0]) str_copy(name, sizeof name, path_basename(game));
     return install_packages(NULL, game, name, err, (size_t)en) > 0 ? 0 : -1;
+}
+
+/* ---- Direct install ----
+ * The console's installer can fetch a package from a web address itself.
+ * Handed RomM's, it downloads the package into its own queue once, with no
+ * copy here first: the drive needs the game once, not twice (the download,
+ * then the installed copy). RomM has to serve the file without a sign-in
+ * (DISABLE_DOWNLOAD_ENDPOINT_AUTH), as the installer sends none, and without
+ * a client certificate. A game RomM keeps as one .pkg file only. An empty
+ * file of the package's name stays here as the game's record, as after an
+ * install the usual way, so its saves sync. Never chosen by itself: the
+ * user picks it (library_install_check says when space is short). */
+
+/* Free bytes where dir is, or its nearest folder that is; -1 if unknown.
+ * ROMM_SYNC_FREE_BYTES stands in for tests. */
+static int64_t free_bytes(const char *dir) {
+    const char *env = getenv("ROMM_SYNC_FREE_BYTES");
+    if (env && *env) return (int64_t)strtoll(env, NULL, 10);
+    char p[PATH_MAX_LEN];
+    str_copy(p, sizeof p, dir);
+    for (;;) {
+        struct statvfs v;
+        if (statvfs(p, &v) == 0) return (int64_t)v.f_bavail * (int64_t)v.f_frsize;
+        char *slash = strrchr(p, '/');
+        if (!slash || slash == p) return -1;
+        *slash = 0;
+    }
+}
+
+/* RomM's game, if it's one package of the console's own: its emulator (in
+ * *maps, to free) and the package's file name. NULL with why in err. */
+static cJSON *direct_rom(int rom_id, profile_map **maps, int *n, const profile_map **m, char *err, size_t en) {
+    char path[64];
+    long st = 0;
+    *maps = NULL;
+    *n = 0;
+    snprintf(path, sizeof path, "/api/roms/%d", rom_id);
+    cJSON *rom = rom_id > 0 ? romm_call("GET", path, NULL, &st) : NULL;
+    if (st != 200 || !rom) {
+        snprintf(err, en, "could not load the game from RomM (HTTP %ld)", st);
+        cJSON_Delete(rom);
+        return NULL;
+    }
+    *n = load_maps(maps);
+    *m = profile_find_for_platform(*maps, *n, jget_str(rom, "platform_slug", ""), jget_str(rom, "platform_fs_slug", ""));
+    const char *fs_name = jget_str(rom, "fs_name", "");
+    const cJSON *f, *files = cJSON_GetObjectItemCaseSensitive(rom, "files");
+    int multi = cJSON_GetArraySize(files) > 0;
+    cJSON_ArrayForEach(f, files) if (!strcmp(jget_str(f, "file_name", ""), fs_name)) multi = 0;
+    const char *why = !*m || !(*m)->console_games ? "only the console's own games install directly"
+                    : multi || !str_ends_with_ci(fs_name, ".pkg") ? "only a game RomM keeps as one .pkg file installs directly"
+                    : unsafe_name(rom) ? "RomM's file name isn't safe to use"
+                    : NULL;
+    if (why) {
+        snprintf(err, en, "%s", why);
+        profiles_free(*maps);
+        *maps = NULL;
+        cJSON_Delete(rom);
+        return NULL;
+    }
+    return rom;
+}
+
+cJSON *library_install_check(int rom_id, char *err, int en) {
+    profile_map *maps;
+    const profile_map *m;
+    int n;
+    cJSON *rom = direct_rom(rom_id, &maps, &n, &m, err, (size_t)en);
+    if (!rom) return NULL;
+    const int64_t size = (int64_t)jget_num(rom, "fs_size_bytes", 0), avail = free_bytes(m->rom_dir);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "size", (double)size);
+    cJSON_AddNumberToObject(o, "free", (double)avail);
+    cJSON_AddNumberToObject(o, "need", (double)size * 2); /* the download, then the installed copy */
+    cJSON_AddNumberToObject(o, "need_direct", (double)size);
+    cJSON_AddBoolToObject(o, "enough", avail < 0 || avail >= size * 2);
+    cJSON_AddBoolToObject(o, "direct", 1);
+    profiles_free(maps);
+    cJSON_Delete(rom);
+    return o;
+}
+
+int library_install_direct(int rom_id, char *err, int en) {
+    profile_map *maps;
+    const profile_map *m;
+    int n, rc = -1;
+    cJSON *rom = direct_rom(rom_id, &maps, &n, &m, err, (size_t)en);
+    if (!rom) return -1;
+    const char *fs_name = jget_str(rom, "fs_name", "");
+    char tid[16] = "", base[512], cert[8], url[1600], game[PATH_MAX_LEN], into[PATH_MAX_LEN];
+    if (gameid_ps_title_in(fs_name, tid, sizeof tid) != 0) gameid_ps_title_in(jget_str(rom, "title_id", ""), tid, sizeof tid);
+    const int64_t size = (int64_t)jget_num(rom, "fs_size_bytes", 0), avail = free_bytes(m->rom_dir);
+    config_lock();
+    str_copy(base, sizeof base, g_cfg.server_url);
+    str_copy(cert, sizeof cert, g_cfg.client_cert);
+    config_unlock();
+    path_join(game, sizeof game, games_dir(m, fs_name, into, sizeof into), fs_name);
+    char *q = http_escape(fs_name);
+    snprintf(url, sizeof url, "%s/api/roms/%d/content/%s", base, rom_id, q ? q : "");
+    free(q);
+    if (package_here(rom_id, NULL, 0, NULL) || file_exists(game)) {
+        snprintf(err, (size_t)en, "it's on the %s already: use Install", plat_here());
+    } else if (tid[0] && detect_app_installed(tid)) {
+        snprintf(err, (size_t)en, "%s is installed already: uninstall it first", tid);
+    } else if (cert[0]) {
+        snprintf(err, (size_t)en, "RomM wants a client certificate, which the console's installer can't show: use Install");
+    } else if (avail >= 0 && avail < size) {
+        snprintf(err, (size_t)en, "the game needs %.1f GB, and %.1f GB is free", size / 1e9, avail / 1e9);
+    } else {
+        /* The installer signs in to nothing: RomM has to hand it the file as is. */
+        const long st = http_probe(url);
+        if (st != 200 && st != 206)
+            snprintf(err, (size_t)en,
+                     st == 401 || st == 403 ? "RomM wants a sign-in for downloads (HTTP %ld), which the console's installer can't give: use Install"
+                                            : "RomM doesn't hand out the package as is (HTTP %ld): use Install",
+                     st);
+        else if (plat_install_package(url, jget_str(rom, "name", fs_name), err, (size_t)en) == 0)
+            rc = 0;
+    }
+    if (rc == 0) {
+        /* The game's record: an empty file of the package's name, as an
+         * installed package leaves (library_settle_installs). */
+        mkdir_p(m->rom_dir);
+        FILE *f = fopen(game, "wb");
+        if (f) fclose(f);
+        state_lock();
+        cJSON *e = state_entry_ensure("roms", game);
+        jset_num(e, "rom_id", rom_id);
+        jset_str(e, "profile", m->profile_id);
+        jset_str(e, "platform_dir", m->platform_dir);
+        jset_str(e, "name", jget_str(rom, "name", ""));
+        jset_str(e, "fs_name", fs_name);
+        jset_num(e, "platform_id", jget_num(rom, "platform_id", 0));
+        jset_str(e, "cover", jget_str(rom, "path_cover_small", ""));
+        if (tid[0]) jset_str(e, "game_id", tid);
+        jset_num(e, "direct_sent", (double)time(NULL));
+        jset_num(e, "pkg_size", (double)size);
+        cJSON *stems = cJSON_CreateArray();
+        char stem[256];
+        path_stem(stem, sizeof stem, fs_name);
+        cJSON_AddItemToArray(stems, cJSON_CreateString(stem));
+        cJSON_DeleteItemFromObjectCaseSensitive(e, "stems");
+        cJSON_AddItemToObject(e, "stems", stems);
+        state_save();
+        state_unlock();
+        installed_changed();
+        LOGI("%s: handed to the console's installer from RomM (direct install, %.1f GB)", jget_str(rom, "name", fs_name), size / 1e9);
+        events_add("game", "installed", rom_id, game, m->profile_name, "Direct install");
+    } else {
+        LOGW("%s: no direct install: %s", fs_name, err);
+    }
+    profiles_free(maps);
+    cJSON_Delete(rom);
+    return rc;
 }
 
 static void run_rom_job(job *j) {
