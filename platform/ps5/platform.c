@@ -107,6 +107,12 @@ static const char *const EMULATOR_DIRS[] = {NULL};
  * starts with either, and switching HENs never brings back an old copy. */
 static const char *const ETAHEN_ALSO[] = {"/data/OnionHEN/payloads", NULL};
 static const char *const ONIONHEN_ALSO[] = {"/data/etaHEN/payloads", NULL};
+/* nexHEN starts the payloads in /data/nexHEN/payloads that its payloads.ini
+ * names, a line each: "romm-sync.elf?autoload". The copy there is kept
+ * current like the others; the line is nexHEN's file, and the user's to add. */
+static const char *const NEXHEN_ALSO[] = {"/data/etaHEN/payloads", "/data/OnionHEN/payloads", NULL};
+#define NEXHEN_INI "/data/nexHEN/payloads.ini"
+#define NEXHEN_LINE "romm-sync.elf?autoload"
 /* pldmgr's autoload starts the copies it keeps here (0.6.3 was seen keeping
  * its own under local/). On a console with neither HEN, that's the only
  * autostart there is. */
@@ -154,9 +160,36 @@ static int is_dir(const char *path) {
     return !stat(path, &st) && S_ISDIR(st.st_mode);
 }
 
-/* onionHEN if it's running, else etaHEN if it's installed, else whichever is. */
+/* Whether payloads.ini has the payload start with nexHEN. */
+static int nexhen_enabled(void) {
+    char *ini = read_file(NEXHEN_INI, NULL);
+    int on = 0;
+    for (char *line = ini, *next; line && *line && !on; line = next) {
+        next = line + strcspn(line, "\n");
+        if (*next) *next++ = 0;
+        while (*line == ' ' || *line == '\t') line++;
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t')) line[--l] = 0;
+        on = !strcmp(line, NEXHEN_LINE);
+    }
+    free(ini);
+    return on && file_exists("/data/nexHEN/payloads/romm-sync.elf");
+}
+
+/* onionHEN if it's running, else etaHEN if it's installed, else nexHEN if
+ * it is, else whichever is. */
 static void detect_hen(void) {
     int onion = is_dir("/system_tmp/onionhen") || (!is_dir("/data/etaHEN") && is_dir("/data/OnionHEN"));
+    if (!onion && !is_dir("/data/etaHEN") && is_dir("/data/nexHEN")) {
+        INFO.loader = "nexHEN";
+        INFO.autostart_dir = "/data/nexHEN/payloads";
+        INFO.autostart_flag = NULL;
+        INFO.autostart_also = NEXHEN_ALSO;
+        INFO.loader_dir = "/data/nexHEN";
+        INFO.autostart_enabled = nexhen_enabled;
+        INFO.autostart_hint = "nexHEN starts it when " NEXHEN_INI " has the line " NEXHEN_LINE ".";
+        return;
+    }
     if (!onion) return;
     INFO.loader = "onionHEN";
     INFO.autostart_dir = "/data/OnionHEN/payloads";
