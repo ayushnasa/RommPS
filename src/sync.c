@@ -1618,15 +1618,21 @@ static int make_physical_game(scan_ctx *c, int platform, const char *title_id, c
     long st = 0;
     cJSON *rom = romm_call("POST", "/api/roms/physical", body, &st);
     cJSON_Delete(body);
-    int id = (st == 200 || st == 201) ? (int)jget_num(rom, "id", 0) : 0;
-    if (id > 0 && !keep_any && !has_metadata(rom)) {
+    const int made = st == 200 || st == 201;
+    int id = made ? (int)jget_num(rom, "id", 0) : 0;
+    /* Only what this call just made, and only a physical game: one with no
+     * files, so there's nothing of anybody's to lose. */
+    const int physical = made && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rom, "is_physical")) &&
+                         cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(rom, "files")) == 0;
+    if (id > 0 && physical && !keep_any && !has_metadata(rom)) {
         /* RomM matched it to nothing: most likely an app (a video service, a
          * homebrew tool) that keeps save data. The game just made, and only
-         * that one, goes again. "Include anyway" in the web UI keeps it. */
-        char del[64];
+         * that one, goes again; never a file ("delete_from_fs" empty).
+         * "Include anyway" in the web UI keeps it. */
         long dst = 0;
-        snprintf(del, sizeof del, "{\"roms\":[%d]}", id);
-        cJSON *dbody = cJSON_Parse(del);
+        cJSON *dbody = cJSON_CreateObject();
+        cJSON_AddItemToObject(dbody, "roms", cJSON_CreateIntArray(&id, 1));
+        cJSON_AddItemToObject(dbody, "delete_from_fs", cJSON_CreateArray());
         cJSON_Delete(romm_call("POST", "/api/roms/delete", dbody, &dst));
         cJSON_Delete(dbody);
         if (dst == 200) LOGI("%s (%s): RomM found no game of that name, so it's no game of RomM's: its saves aren't backed up", title_id, title);

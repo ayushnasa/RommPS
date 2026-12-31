@@ -239,7 +239,11 @@ ANOTHER=$(rom_named 74 "Another Game")
 [[ "$(units 750 | wc -l)" -ge 1 && "$(units "$NEW" | wc -l)" -ge 1 ]] || fail "the pairing again lost what was synced"
 
 echo "8. an app RomM finds no game of isn't kept; excluded is never sent; included anyway is"
-admin no_metadata '{"names":["Some Video App"]}'
+admin no_metadata '{"names":["Some Video App","Handmade App"]}'
+# Made by hand in RomM, matched to nothing: RomM's own, never taken off.
+admin rom '{"id":770,"platform_id":74,"name":"Handmade App","fs_name":"Handmade App","is_physical":true}'
+app PPSA80005 "Handmade App"
+mkdir -p "$ME/savedata_prospero/PPSA80005"; printf 'handmade' > "$ME/savedata_prospero/PPSA80005/sdimg_sce_sdmemory"
 app PPSA80001 "Some Video App"
 app PPSA80002 "Excluded Game"
 app PPSA80003 "Video Service"; echo '{"applicationCategoryType":65536,"localizedParameters":{"defaultLanguage":"en-US","en-US":{"titleName":"Video Service"}}}' > "$T/appsmeta/PPSA80003/param.json"
@@ -251,6 +255,10 @@ made=$(dump 'len(d["physical_made"])')
 syncnow
 [[ "$(dump 'len(d["deleted_roms"])')" == 1 && "$(rom_named 74 "Some Video App")" == 0 ]] \
   || fail "a physical game RomM found no game for must be taken off again: $(dump 'd["deleted_roms"]')"
+[[ "$(dump 'd["bad_deletes"]')" == "[]" ]] \
+  || fail "only a physical game just made, with no files, may be deleted, and never its files: $(dump 'd["bad_deletes"]')"
+[[ "$(dump '[i for i in d["deleted_roms"] if i in (740, 750, 751, 760, 761, 762, 763, 770)]')" == "[]" && "$(units 770)" == "PPSA80005 "* ]] \
+  || fail "a game RomM had before is never deleted, metadata or not: $(dump 'd["deleted_roms"]') $(units 770)"
 [[ "$(dump 'len(d["physical_made"])')" == $((made + 1)) ]] || fail "an excluded title must not get a RomM game: $(dump 'd["physical_made"]')"
 [[ "$(dump '[s["file_name"] for s in d["saves"] if s["file_name"].startswith(("PPSA80001", "PPSA80002", "PPSA80003", "CUSA80004"))]')" == "[]" ]] \
   || fail "neither the apps nor the excluded title may be sent"
@@ -273,5 +281,7 @@ syncnow
 [[ "$(units "$(rom_named 74 "Excluded Game")")" == "PPSA80002 "* ]] || fail "back to automatic, the title is backed up"
 r=$(curl -s -X POST "$API/api/installed-saves" -d '{"title_id":"../etc","rule":"exclude"}')
 [[ "$r" == *"not a title id"* ]] || fail "a rule for something that isn't a title id: $r"
+
+[[ "$(dump 'd["bad_deletes"]')" == "[]" ]] || fail "a delete the code may never send: $(dump 'd["bad_deletes"]')"
 
 echo "OK"

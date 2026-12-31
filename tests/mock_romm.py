@@ -119,6 +119,8 @@ DB = {
     "physical_made": [],  # names of the physical games made through the API
     "no_metadata": [],  # names no metadata source knows: their physical games get no igdb_id
     "deleted_roms": [],  # ids taken off through POST /api/roms/delete
+    "physical_ids": [],  # ids of the physical games made through the API
+    "bad_deletes": [],  # deletes that weren't of such a game with no files, or asked for its files: refused
     "open_downloads": False,  # DISABLE_DOWNLOAD_ENDPOINT_AUTH: a game's file to anyone, no sign-in
     "open_fetches": 0,  # those asked for without a sign-in
     "next_id": 100,
@@ -560,7 +562,7 @@ class H(BaseHTTPRequestHandler):
                                         "states": [save_public(s) for s in DB["states"].values()],
                                         "sessions": DB["sessions"],
                                         "asset_hits": DB["asset_hits"], "device_name": DB["device_name"], "pairings": len(DB["pending"]),
-                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"], "open_fetches": DB["open_fetches"], "deleted_roms": DB["deleted_roms"],
+                                        "refused_uploads": DB["refused_uploads"], "physical_made": DB["physical_made"], "open_fetches": DB["open_fetches"], "deleted_roms": DB["deleted_roms"], "bad_deletes": DB["bad_deletes"],
                                         "collection_fails": DB["collection_fails"],
                                         "cards": [{"name": c["name"], "emulator": c["emulator"], "versions": len(c["versions"]),
                                                    "latest": card_latest(c), "latest_md5": card_latest_md5(c)}
@@ -672,12 +674,16 @@ class H(BaseHTTPRequestHandler):
                 r["igdb_id"] = None if name in DB["no_metadata"] else 900000 + r["id"]
                 DB["roms"][r["id"]] = r
                 DB["physical_made"].append(name)
+                DB["physical_ids"].append(r["id"])
                 return self.reply(201, rom_public(r))
             if p == "/api/roms/delete" and method == "POST":
                 if "roms.write" in DB["denied_scopes"]:
                     return self.reply(403, {"detail": "Forbidden"})
                 b = self.json_body()
-                assert not b.get("delete_from_fs"), "a physical game has no files to delete"
+                bad = [i for i in b.get("roms", []) if i not in DB["physical_ids"] or DB["roms"].get(i, {}).get("files")]
+                if bad or "delete_from_fs" not in b or b["delete_from_fs"]:
+                    DB["bad_deletes"].append(b)
+                    return self.reply(400, {"detail": "refused by the mock: %r" % b})
                 gone = [i for i in b.get("roms", []) if DB["roms"].pop(i, None) is not None]
                 DB["deleted_roms"] += gone
                 return self.reply(200, {"successful_items": len(gone), "failed_items": 0, "errors": []})
