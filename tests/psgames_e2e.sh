@@ -237,4 +237,23 @@ mkdir -p "$T/apps/CUSA00903"
 [[ -f "$T/games/PS4/Fourth [CUSA00903].pkg" && ! -s "$T/games/PS4/Fourth [CUSA00903].pkg" ]] || fail "an installed game gets its empty file: $(ls -la "$T/games/PS4")"
 [[ ! -s "$T/data/installs" || "$(grep -c Fourth "$T/data/installs")" == 0 ]] || fail "a game that's installed already was installed again"
 
+echo "15. an installed copy a little smaller than the package still settles, once it's left alone; a half one never"
+admin rom '{"id":734,"platform_id":73,"name":"Fifth","fs_name":"Fifth [CUSA00904].pkg"}'
+admin rom '{"id":735,"platform_id":73,"name":"Sixth","fs_name":"Sixth [CUSA00905].pkg"}'
+for id in 734 735; do post /api/download "{\"rom_id\":$id,\"name\":\"g$id\"}" >/dev/null; done
+P5="$T/games/PS4/Fifth [CUSA00904].pkg"; P6="$T/games/PS4/Sixth [CUSA00905].pkg"
+getjob "$P5"; getjob "$P6"
+for _ in $(seq 1 40); do [[ "$(grep -c "Fifth\|Sixth" "$T/data/installs")" == 2 ]] && break; sleep 0.25; done
+S5=$(stat -c %s "$P5"); S6=$(stat -c %s "$P6")
+mkdir -p "$T/apps/CUSA00904" "$T/apps/CUSA00905"
+head -c $((S5 - 1)) /dev/zero > "$T/apps/CUSA00904/app.pkg"      # 96% of it, as GTA VI's is 99.8%
+head -c $((S6 / 2)) /dev/zero > "$T/apps/CUSA00905/app.pkg"      # half of it
+item 73 734 68 >/dev/null
+[[ "$(stat -c %s "$P5")" == "$S5" ]] || fail "a copy still being written must not settle"
+touch -d '1 hour ago' "$T/apps/CUSA00904/app.pkg" "$T/apps/CUSA00905/app.pkg"
+item 73 734 69 >/dev/null
+[[ -f "$P5" && ! -s "$P5" ]] || fail "a smaller copy left alone half an hour is installed: $(stat -c %s "$P5")"
+[[ "$(stat -c %s "$P6")" == "$S6" ]] || fail "a copy half the package's size must never settle"
+grep -q "Fifth \[CUSA00904\].pkg is installed (CUSA00904)" "$T/daemon.log" || fail "no word that it's installed"
+
 echo PASS

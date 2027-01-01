@@ -1311,9 +1311,10 @@ static int package_here(int rom_id, char *path, size_t pn, int *app) {
  * library has it) while its app is there. Once the app is gone (uninstalled
  * here or from the console's own menus) the empty file goes after it.
  *
- * "Finished" is the console's copy at the package's size, and the console
- * having fetched all of it from us and gone quiet; after a restart, which
- * forgets what was fetched, its copy untouched for half an hour. One file
+ * "Finished" is the console having fetched all of the package from us and
+ * its copy gone quiet; after a restart, which forgets what was fetched, its
+ * copy untouched for half an hour and at least 95% of the package's size
+ * (the installed app.pkg can be a little smaller than the package). One file
  * a game: a folder of packages (a game and its update) keeps them. */
 #define INSTALL_QUIET_SEC 20
 #define INSTALL_STALE_SEC 1800
@@ -1376,10 +1377,16 @@ void library_settle_installs(void) {
         const int64_t size = file_size(s->path);
         time_t written = 0, last = 0;
         long long fetched = 0;
-        if (size <= 0 || detect_app_package(s->id, &written) != size) continue;
+        /* The console's installed copy isn't always the package's size: GTA VI's
+         * app.pkg is 351 MB under its 216 GB fake package. */
+        const int64_t have = size > 0 ? detect_app_package(s->id, &written) : -1;
+        if (size <= 0 || have <= 0 || !detect_app_installed(s->id)) continue;
         const time_t now = time(NULL);
-        const int done = web_offer_progress(s->path, &fetched, &last) == 0 ? fetched >= size && now - last >= INSTALL_QUIET_SEC
-                                                                           : now - written >= INSTALL_STALE_SEC;
+        const int done = web_offer_progress(s->path, &fetched, &last) == 0
+                             ? fetched >= size && now - last >= INSTALL_QUIET_SEC && now - written >= INSTALL_QUIET_SEC
+                             /* After a restart nothing says what was fetched: the copy, left alone
+                              * a while and nearly the package's size, is done. */
+                             : now - written >= INSTALL_STALE_SEC && have >= size - size / 20;
         if (!done) continue;
         FILE *f = fopen(s->path, "wb"); /* emptied where it is: the name is the game's record */
         if (!f) continue;
