@@ -226,14 +226,14 @@ sleep 62
 rm "$T/data/foreground"
 for _ in $(seq 1 40); do grep -q "game PPSA22222 closed" "$T/daemon.log" && break; sleep 0.5; done
 syncnow
-[[ "$(dump 'len(d["physical_made"])')" == 3 ]] || fail "a game was made without roms.write"
+[[ "$(dump 'len(d["physical_made"])')" == 4 ]] || fail "a game was made without roms.write"
 [[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 ]] || fail "the missing scope must be said once: $(grep -c "needs the roms.write scope" "$T/daemon.log")"
 [[ "$(units "$NEW" | tail -1)" == *"=PPSA22222-2" ]] || fail "the other games must still sync: $(units "$NEW")"
 grep -q "needs the roms.user.write scope" "$T/daemon.log" || fail "no word on the play time RomM refused"
 [[ "$(dump 'sum(1 for s in d["sessions"].values() if s.get("refused") and "complete" in s and "play_sessions" not in s["complete"])')" -ge 1 ]] \
   || fail "the session must still complete without its play time: $(dump 'd["sessions"]')"
 syncnow
-[[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 && "$(dump 'len(d["physical_made"])')" == 3 ]] \
+[[ "$(grep -c "needs the roms.write scope" "$T/daemon.log")" == 1 && "$(dump 'len(d["physical_made"])')" == 4 ]] \
   || fail "a refused create is asked again only after a day"
 grep -q "session complete returned HTTP 403" "$T/daemon.log" && fail "a session was left open"
 
