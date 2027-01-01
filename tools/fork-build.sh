@@ -5,17 +5,17 @@
 #   - its update check and release notes read this fork's releases, not
 #     s0liton/RommPS's (src/update.c, src/notes.c: RELEASES_URL). The fork
 #     publishes none, so nothing is ever offered or installed by itself.
-#   - its version is a pre-release of the next upstream patch, "1.5.2-an.2":
+#   - its version is a pre-release of the next upstream patch, "1.5.2-an.3":
 #     newer than the official 1.5.1, so autostart_repair (src/autostart.c)
 #     never copies an official 1.5.1 over it, and older than an official 1.5.2,
 #     which the user would have to install by hand.
 #   tools/fork-build.sh [VERSION]     -> build/ps5/romm-sync.elf
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-${FORK_VERSION:-1.5.2-an.2}}"
+VERSION="${1:-${FORK_VERSION:-1.5.2-an.3}}"
 REPO="${FORK_REPO:-ayushnasa/RommPS}"
 URL="https://api.github.com/repos/${REPO}/releases/latest"
-[[ "$VERSION" == *-* ]] || { echo "fork builds are pre-releases (1.5.2-an.2), not $VERSION" >&2; exit 2; }
+[[ "$VERSION" == *-* ]] || { echo "fork builds are pre-releases (1.5.2-an.3), not $VERSION" >&2; exit 2; }
 
 "$ROOT/tools/ps5-build.sh" VERSION="$VERSION" "EXTRA_CFLAGS=-DRELEASES_URL='\"$URL\"'"
 

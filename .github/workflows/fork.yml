@@ -7,12 +7,13 @@ name: Fork build
 on:
   push:
     branches: ["feature/**", "fork/**"]
+    paths-ignore: ["docs/**", "**/*.md"] # a build only when code changes
   workflow_dispatch:
     inputs:
       version:
-        description: "Baked into the payload: a pre-release, e.g. 1.5.2-an.2"
+        description: "Baked into the payload: a pre-release, e.g. 1.5.2-an.3"
         type: string
-        default: "1.5.2-an.2"
+        default: "1.5.2-an.3"
 
 permissions:
   contents: read
@@ -64,7 +65,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=ps5,ignore-error=true
       - name: Build
         env:
-          VERSION: ${{ inputs.version || '1.5.2-an.2' }}
+          VERSION: ${{ inputs.version || '1.5.2-an.3' }}
         run: |
           tools/fork-build.sh "$VERSION"
           mkdir dist
