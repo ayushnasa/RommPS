@@ -55,7 +55,6 @@ static int same_files(const char *a, const char *b) {
     return same;
 }
 
-static int cmp_lines(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* RomM's hash, from the files themselves: md5 of the sorted "name:md5"
  * lines, as bundle_hash makes it. */
@@ -67,7 +66,7 @@ static void files_hash(const zip_member *m, int n, char out[33]) {
         lines[i] = malloc(strlen(m[i].name) + 34);
         sprintf(lines[i], "%s:%s", m[i].name, h);
     }
-    qsort(lines, (size_t)n, sizeof *lines, cmp_lines);
+    qsort(lines, (size_t)n, sizeof *lines, zip_cmp_hash_lines);
     for (int i = 0; i < n; i++) {
         if (i) strcat(joined, "\n");
         strcat(joined, lines[i]);
@@ -149,6 +148,21 @@ int main(void) {
     CHECK(z && zn > 30 + 22 && le(z + 8, 2) == 8 && le(z + 14, 4) == crc && le(z + 22, 4) == strlen(text) &&
           le(z + 18, 4) < strlen(text) && 30 + strlen(names[3]) + le(z + 18, 4) == le(z + zn - 22 + 16, 4));
     free(z);
+
+    /* One name the start of another ("...SaveFile", "...SaveFile-BCK-0", 007
+     * First Light's): RomM sorts the names, not the "name:md5" lines, and the
+     * two orders differ ('-' sorts before ':'). Its hash, from Python. */
+    char pre[2][PATH_MAX_LEN];
+    const char *pre_names[2] = {"PPSA11386/sdimg_KntProfileSaveFile-BCK-0", "PPSA11386/sdimg_KntProfileSaveFile"};
+    zip_member pm[2];
+    for (int i = 0; i < 2; i++) {
+        snprintf(pre[i], sizeof pre[i], "%s/pre/%d", root, i);
+        put(pre[i], i ? "profile" : "backup", i ? 7 : 6);
+        pm[i].path = pre[i];
+        pm[i].name = pre_names[i];
+    }
+    CHECK(zip_write(zip, pm, 2) == 0);
+    CHECK(zip_content_hash(zip, got) == 0 && !strcmp(got, "a863418f6a4dea0f87cdf02864b5dbd8"));
 
     /* Nothing to zip is still a zip; a file that isn't there is no zip at all. */
     CHECK(zip_write(zip, m, 0) == 0 && file_size(zip) == 22);

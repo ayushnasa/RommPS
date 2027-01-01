@@ -572,12 +572,11 @@ int bundle_waits(const bundle *b) {
     return !b->dir[0] && (!strcmp(b->layout, "ryujinx") || !strcmp(b->layout, "nxslot") || (one_folder(b->layout) && game_in_base(b->base)));
 }
 
-static int cmp_lines(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* switch, ryujinx: the layouts with a device save beside the user's. */
 static int with_device(const bundle *b) { return !strcmp(b->layout, "switch") || !strcmp(b->layout, "ryujinx"); }
 
-/* RomM's hash of the zip: md5 of its sorted "name:md5" lines. In user (may
+/* RomM's hash of the zip: md5 of its "name:md5" lines, by sorted name. In user (may
  * be NULL), the same without the device save's; each file read once. */
 static void hash_lines(const bundle *b, char out[33], char *user) {
     char **lines = calloc((size_t)b->n + 1, sizeof *lines);
@@ -590,7 +589,7 @@ static void hash_lines(const bundle *b, char out[33], char *user) {
         snprintf(lines[i], l, "%s:%s", b->files[i].name, h);
         total += l;
     }
-    qsort(lines, (size_t)b->n, sizeof *lines, cmp_lines);
+    qsort(lines, (size_t)b->n, sizeof *lines, zip_cmp_hash_lines); /* by name, as RomM */
     char *joined = malloc(total), *p = joined;
     *p = 0;
     for (int i = 0; i < b->n; i++) p += sprintf(p, i ? "\n%s" : "%s", lines[i]);

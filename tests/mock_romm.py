@@ -206,7 +206,9 @@ def content_hash(content):
     buf = io.BytesIO(content)
     if zipfile.is_zipfile(buf):
         with zipfile.ZipFile(buf) as zf:
-            lines = sorted(f"{i.filename}:{hashlib.md5(zf.read(i)).hexdigest()}" for i in zf.infolist() if not i.is_dir())
+            # As RomM (handler/filesystem/assets_handler.py): by sorted NAME, then "name:md5".
+            names = sorted(i.filename for i in zf.infolist() if not i.is_dir())
+            lines = [f"{n}:{hashlib.md5(zf.read(n)).hexdigest()}" for n in names]
         return hashlib.md5("\n".join(lines).encode()).hexdigest()
     return hashlib.md5(content).hexdigest()
 

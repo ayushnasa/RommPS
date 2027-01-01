@@ -42,7 +42,12 @@ int zip_stream_first(const char *zip_path, int (*want)(const char *name, size_t 
  * the zip), or 0 if it doesn't say. */
 time_t zip_first_time(const char *zip_path);
 
-/* RomM's content hash for a zip: md5 of the sorted "name:md5" lines. */
+/* RomM's content hash for a zip: md5 of its "name:md5" lines, one per file,
+ * in the order of the sorted NAMES (Python's sorted(namelist())). */
 int zip_content_hash(const char *zip_path, char out[33]);
+/* qsort order of "name:md5" lines by their names alone, as RomM sorts them:
+ * "Save" before "Save-BCK-0", where the whole lines would sort the other way
+ * round ('-' is before ':'). */
+int zip_cmp_hash_lines(const void *a, const void *b);
 
 #endif

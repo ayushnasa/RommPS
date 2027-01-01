@@ -165,6 +165,19 @@ syncnow
 [[ "$(cat "$ME/savedata_prospero/PPSA01325/sdimg_sce_sdmemory")" == PPSA01325-1 && ! -e "$ME/savedata_prospero/PPSA01325/PPSA01399" ]] \
   || fail "a zip of another title's save data was put on the downloaded game: $(find "$ME/savedata_prospero/PPSA01325")"
 
+echo "3d. a save with one file's name the start of another's goes up once, not every sync (007 First Light's)"
+app PPSA12121 "Prefix Game"
+mkdir -p "$ME/savedata_prospero/PPSA12121"
+printf 'profile' > "$ME/savedata_prospero/PPSA12121/sdimg_KntProfileSaveFile"
+printf 'backup' > "$ME/savedata_prospero/PPSA12121/sdimg_KntProfileSaveFile-BCK-0"
+syncnow
+PREFIX=$(rom_named 74 "Prefix Game")
+[[ "$PREFIX" -gt 0 && "$(units "$PREFIX" | wc -l)" == 1 ]] || fail "its save didn't go up: $PREFIX $(units "$PREFIX")"
+up=$(grep -c "uploaded $ME/savedata_prospero/PPSA12121" "$T/daemon.log")
+syncnow; syncnow
+[[ "$(grep -c "uploaded $ME/savedata_prospero/PPSA12121" "$T/daemon.log")" == "$up" ]] \
+  || fail "an unchanged save was sent again: its hash must be RomM's (names sorted, not lines)"
+
 tracked=$(curl -sf "$API/api/tracked" | python3 -c "
 import json,sys
 for p in json.load(sys.stdin)['platforms']:

@@ -347,7 +347,13 @@ int zip_extract_all(const char *zip_path, const char *dest_dir) {
     return n < 0 ? -1 : count;
 }
 
-static int cmp_lines(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+int zip_cmp_hash_lines(const void *a, const void *b) {
+    const char *x = *(char *const *)a, *y = *(char *const *)b;
+    const char *xe = strrchr(x, ':'), *ye = strrchr(y, ':');
+    const size_t xl = xe ? (size_t)(xe - x) : strlen(x), yl = ye ? (size_t)(ye - y) : strlen(y);
+    const int c = memcmp(x, y, xl < yl ? xl : yl);
+    return c ? c : (xl > yl) - (xl < yl);
+}
 
 int zip_content_hash(const char *zip_path, char out[33]) {
     size_t len;
@@ -369,7 +375,7 @@ int zip_content_hash(const char *zip_path, char out[33]) {
             lines[k] = malloc(nl + 34);
             snprintf(lines[k++], nl + 34, "%s:%s", e[i].name, h);
         }
-        qsort(lines, (size_t)k, sizeof *lines, cmp_lines);
+        qsort(lines, (size_t)k, sizeof *lines, zip_cmp_hash_lines);
         size_t total = 0;
         for (int i = 0; i < k; i++) total += strlen(lines[i]) + 1;
         char *joined = malloc(total + 1), *p = joined;
