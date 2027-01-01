@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Baked into the payload: a pre-release, e.g. 1.5.2-an.1"
+        description: "Baked into the payload: a pre-release, e.g. 1.5.2-an.2"
         type: string
-        default: "1.5.2-an.1"
+        default: "1.5.2-an.2"
 
 permissions:
   contents: read
@@ -64,7 +64,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=ps5,ignore-error=true
       - name: Build
         env:
-          VERSION: ${{ inputs.version || '1.5.2-an.1' }}
+          VERSION: ${{ inputs.version || '1.5.2-an.2' }}
         run: |
           tools/fork-build.sh "$VERSION"
           mkdir dist
